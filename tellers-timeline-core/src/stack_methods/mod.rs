@@ -2218,10 +2218,21 @@ impl Stack {
             .as_ref()
             .map_or((source_start_time, duration), |trim| (trim.source_start, trim.duration));
 
+        // A generator (Text, Shape, Rich Text) has no media to run out of:
+        // its head extends as far as asked, its source start held at 0.
+        let is_generator = matches!(
+            &self.children[track_index].items[item_index],
+            Item::Clip(clip) if clip.is_generator_clip()
+        );
         let mut effective_source_start = source_start_time;
         let mut effective_duration = duration;
+        let mut generator_head_extension = 0.0;
         if effective_source_start < 0.0 {
-            effective_duration += effective_source_start;
+            if is_generator && speed_trim.is_none() {
+                generator_head_extension = effective_source_start;
+            } else {
+                effective_duration += effective_source_start;
+            }
             effective_source_start = 0.0;
         }
 
@@ -2241,7 +2252,9 @@ impl Stack {
         };
         let old_duration = self.children[track_index].items[item_index].duration();
         let mut source_delta = effective_source_start - old_source_start;
-        let mut timeline_delta = speed_trim.as_ref().map_or(source_delta, |trim| trim.timeline_delta);
+        let mut timeline_delta = speed_trim
+            .as_ref()
+            .map_or(source_delta + generator_head_extension, |trim| trim.timeline_delta);
         let new_timeline_start = (old_timeline_start + timeline_delta).max(0.0);
         let is_gap = matches!(self.children[track_index].items[item_index], Item::Gap(_));
         let is_clip = matches!(self.children[track_index].items[item_index], Item::Clip(_));
@@ -2253,6 +2266,7 @@ impl Stack {
                     Item::Clip(clip) if speed_trim.is_some() => {
                         head_trim_source_delta(clip, timeline_delta)
                     }
+                    _ if is_generator => (old_source_start + timeline_delta).max(0.0) - old_source_start,
                     _ => timeline_delta,
                 };
                 effective_source_start = old_source_start + source_delta;

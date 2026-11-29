@@ -464,3 +464,93 @@ fn clip_without_media_references_is_positioned_without_panicking() {
     assert_eq!((position.x, position.zoom_x), (0.0, 1.0));
     clip.set_position(MediaReferencePosition { x: 0.1, y: 0.0, rotation: 0.0, zoom_x: 1.0, zoom_y: 1.0 });
 }
+
+/// A video track holding `items`, in a stack of its own.
+fn stack_with_video_items(items: Vec<Item>) -> Stack {
+    let mut video = Track::new(TrackKind::Video, Some("v".to_string()));
+    video.items = items;
+    Stack {
+        children: vec![video],
+        ..Stack::default()
+    }
+}
+
+fn text_item(duration: Seconds, id: &str) -> Item {
+    let params = TextParameters::with_text("Title");
+    Item::Clip(Clip::new_text(duration, &params, None, Some(id.to_string())).unwrap())
+}
+
+/// Timeline start, source start and duration of the item `id`.
+fn placement(stack: &Stack, id: &str) -> (Seconds, Seconds, Seconds) {
+    let (ti, ii, item) = stack.get_item(id).unwrap();
+    let Item::Clip(clip) = item else {
+        panic!("{id} is not a clip");
+    };
+    (
+        stack.children[ti].start_time_of_item(ii),
+        clip.source_range.start_time.to_seconds(),
+        item.duration(),
+    )
+}
+
+fn assert_placement(actual: (Seconds, Seconds, Seconds), expected: (Seconds, Seconds, Seconds)) {
+    let close = |a: Seconds, b: Seconds| (a - b).abs() < 1e-9;
+    assert!(
+        close(actual.0, expected.0) && close(actual.1, expected.1) && close(actual.2, expected.2),
+        "(start, source start, duration) {actual:?} != {expected:?}"
+    );
+}
+
+// tellers-app #4390: a text clip has no media before its source start of 0,
+// so dragging its left edge out used to leave it as it was.
+#[test]
+fn text_clip_head_extends_into_the_gap_before_it() {
+    let mut stack = stack_with_video_items(vec![Item::Gap(Gap::make_gap(2.0)), text_item(2.0, "t")]);
+    // The app asks for the head moved 1 s earlier: source start -1.
+    let mut s = stack.clone();
+    assert!(s.modify_item("t", -1.0, 3.0, true, true, false, true));
+    assert_placement(placement(&s, "t"), (1.0, 0.0, 3.0));
+    // Pushing, a head extension keeps the start and pushes what follows,
+    // as for a media clip.
+    let mut s = stack.clone();
+    assert!(s.modify_item("t", -1.0, 3.0, true, true, true, true));
+    assert_placement(placement(&s, "t"), (2.0, 0.0, 3.0));
+    // Further than the timeline start: stops at 0.
+    assert!(stack.modify_item("t", -5.0, 7.0, true, true, false, true));
+    assert_placement(placement(&stack, "t"), (0.0, 0.0, 4.0));
+}
+
+#[test]
+fn text_clip_head_extends_over_the_clip_before_it() {
+    let mut stack = stack_with_video_items(vec![text_item(3.0, "a"), text_item(2.0, "b")]);
+    assert!(stack.modify_item("b", -1.0, 3.0, true, true, false, true));
+    assert_placement(placement(&stack, "a"), (0.0, 0.0, 2.0));
+    assert_placement(placement(&stack, "b"), (2.0, 0.0, 3.0));
+}
+
+#[test]
+fn shape_clip_head_extends_too() {
+    let shape = Clip::new_shape(2.0, &ShapeParameters::new(ShapeKind::Rectangle), None, Some("s".to_string())).unwrap();
+    let mut stack = stack_with_video_items(vec![Item::Gap(Gap::make_gap(2.0)), Item::Clip(shape)]);
+    assert!(stack.modify_item("s", -1.5, 3.5, true, true, false, true));
+    assert_placement(placement(&stack, "s"), (0.5, 0.0, 3.5));
+}
+
+#[test]
+fn media_clip_head_still_stops_at_its_media_start() {
+    let clip = Clip::new_single_media_reference(
+        TimeRange::new(2.0, 0.0),
+        MediaReference::ExternalReference {
+            target_url: "mem://".to_string(),
+            available_range: None,
+            name: None,
+            available_image_bounds: None,
+            metadata: serde_json::Value::Null,
+        },
+        None,
+        Some("m".to_string()),
+    );
+    let mut stack = stack_with_video_items(vec![Item::Gap(Gap::make_gap(2.0)), Item::Clip(clip)]);
+    stack.modify_item("m", -1.0, 3.0, true, true, false, true);
+    assert_placement(placement(&stack, "m"), (2.0, 0.0, 2.0));
+}
