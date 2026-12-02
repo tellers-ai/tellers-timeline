@@ -1,12 +1,14 @@
 use crate::{IdMetadataExt, Item, Seconds, Track};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OverlapPolicy {
     Override,
     Push,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InsertPolicy {
     /// If inserting inside a gap, split the gap into left-gap/item/right-gap.
     /// If inside a non-gap item, falls back to BeforeOrAfter.

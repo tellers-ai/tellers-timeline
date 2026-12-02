@@ -9,6 +9,8 @@ use tellers_timeline_core::{
 };
 use tellers_timeline_core::{IdMetadataExt, MetadataExt};
 
+mod edit;
+
 #[pyclass(name = "MediaReference", from_py_object)]
 #[derive(Clone)]
 struct PyMediaReference {
@@ -3129,6 +3131,8 @@ fn tellers_timeline(_py: Python, m: &Bound<PyModule>) -> PyResult<()> {
     m.add_class::<PyTrack>()?;
     m.add_class::<PyStack>()?;
     m.add_class::<PyTimeline>()?;
+    m.add_class::<edit::PyTimelineEditor>()?;
+    m.add("TimelineEditError", _py.get_type::<edit::TimelineEditError>())?;
     m.add_function(wrap_pyfunction!(tellers_effect_specs, m)?)?;
     m.add_function(wrap_pyfunction!(validate_tellers_effect, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_animatable, m)?)?;

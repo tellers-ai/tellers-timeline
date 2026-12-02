@@ -62,6 +62,9 @@ performing comprehensive schema validation.
 
 ## Working with the engine
 
+Use the guarded `TimelineEditor` for collaborative writes. Its command
+dispatcher is the entry point for new guarded operations. [Edit locks](docs/edit-locks.md).
+
 ### Time, identity, and serialization
 
 Public editing calls use seconds (`f64`). `RationalTime` stores `value` and `rate`;
@@ -186,6 +189,19 @@ tools/timeline-ui/run.sh
 Open <http://127.0.0.1:8765/>. The launcher runs `maturin develop` first; use
 `SKIP_BUILD=1` to reuse the current extension. VS Code also has a
 `Timeline test UI (browser)` launch configuration.
+
+Open **Locks** to add and remove named rules, choose a ripple mode, and
+inspect protected time in the lanes. The form uses the open composition's
+clock. Leave both time fields empty to select the entire scope. Use **Policy
+JSON** for multiple alternative regions in a rule. The **Result** tab shows
+the blocking rule and range, or the split IDs and trimmed placements on
+success.
+
+To try a crossing edit, load **Sample**, add a lock on the whole timeline from
+5 seconds, and right-click clip B on V1 to add an effect. In **Reject** mode
+the rule blocks the edit. In **Split at boundary** mode the effect goes on
+B's writable portion and the protected portion keeps B's ID. See
+[Edit locks](docs/edit-locks.md) for rule semantics and other cases.
 
 ## Releases
 

@@ -6,6 +6,84 @@ from typing_extensions import Required
 
 _T = TypeVar("_T")
 
+class EditRevision(TypedDict):
+    timeline: int
+    policy: int
+
+class EditLockRange(TypedDict):
+    track_id: str
+    item_id: str | None
+    start_seconds: float
+    end_seconds: float | None
+
+class EditRegion(TypedDict, total=False):
+    composition_path: list[str]
+    track_ids: list[str]
+    item_ids: list[str]
+    start_seconds: float
+    end_seconds: float
+
+class EditRule(TypedDict, total=False):
+    id: str
+    name: str
+    kind: Required[Literal["allow_only", "deny"]]
+    regions: Required[list[EditRegion]]
+
+class EditPolicy(TypedDict, total=False):
+    ripple_mode: Literal["reject", "split_at_boundary"]
+    rules: list[EditRule]
+
+class EditCommand(TypedDict, total=False):
+    composition_path: list[str]
+    action: Required[dict[str, Any]]
+
+class EditViolation(TypedDict, total=False):
+    rule_id: Required[str]
+    rule_name: str
+    composition_path: Required[list[str]]
+    track_id: str
+    item_id: str
+    range_seconds: list[float]
+    cause: Required[Literal["direct", "ripple", "linked", "transition", "parent_resize", "dependency", "structure"]]
+
+class EditSplit(TypedDict):
+    composition_path: list[str]
+    track_id: str
+    original_id: str
+    left_id: str
+    right_id: str
+    time: float
+
+class EditOutcome(TypedDict):
+    revision: EditRevision
+    splits: list[EditSplit]
+    inserted_ids: list[str]
+    trimmed_insertions: list[EditInsertion]
+    trimmed_moves: list[EditPlacementTrim]
+
+class EditPlacementTrim(TypedDict):
+    command_index: int
+    item_id: str
+    requested_range_seconds: list[float]
+    retained_range_seconds: list[float]
+
+EditInsertion = EditPlacementTrim
+
+class TimelineEditError(ValueError):
+    code: str
+    details: dict[str, Any]
+    violations: list[EditViolation]
+
+class TimelineEditor:
+    def __init__(self, timeline: Timeline, timeline_revision: int = 0, policy_revision: int = 0) -> None: ...
+    @property
+    def timeline(self) -> Timeline: ...
+    @property
+    def revision(self) -> EditRevision: ...
+    def advance_policy_revision(self) -> EditRevision: ...
+    def locked_ranges(self, policy: EditPolicy, composition_path: list[str] = ...) -> list[EditLockRange]: ...
+    def apply(self, expected_revision: EditRevision, policy: EditPolicy, commands: list[EditCommand]) -> EditOutcome: ...
+
 class TimeRange:
     def __init__(self, duration: float, start_time: float = 0.0) -> None: ...
     def get_duration(self) -> float: ...
