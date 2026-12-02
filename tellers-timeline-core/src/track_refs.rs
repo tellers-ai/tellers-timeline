@@ -85,39 +85,45 @@ impl Stack {
     /// Every effect naming another track, on the top-level tracks and their
     /// items, in track order.
     pub fn track_references(&self) -> Vec<TrackReference> {
-        let mut references = Vec::new();
-        for (track_index, track) in self.children.iter().enumerate() {
-            let mut push = |item_index: Option<usize>, owner_id: Option<String>, effects: &[Effect]| {
-                for (effect_index, effect) in effects.iter().enumerate() {
-                    let Some(effect) = TellersEffect::from_effect(effect) else {
-                        continue;
-                    };
-                    if let Some((kind, name)) = effect_track_reference(&effect) {
-                        references.push(TrackReference {
-                            track_index,
-                            item_index,
-                            owner_id: owner_id.clone(),
-                            effect_index,
-                            effect_name: effect.effect_name,
-                            enabled: effect.enabled,
-                            kind,
-                            track: name,
-                        });
-                    }
-                }
-            };
-            push(None, track.get_id(), &track.effects);
-            for (item_index, item) in track.items.iter().enumerate() {
-                match item {
-                    Item::Clip(clip) => push(Some(item_index), item.get_id(), &clip.effects),
-                    Item::Composite(stack) => push(Some(item_index), item.get_id(), &stack.effects),
-                    _ => {}
+        track_references(&self.children)
+    }
+}
+
+pub(crate) fn track_references(tracks: &[crate::Track]) -> Vec<TrackReference> {
+    let mut references = Vec::new();
+    for (track_index, track) in tracks.iter().enumerate() {
+        let mut push = |item_index: Option<usize>, effects: &[Effect]| {
+            for (effect_index, effect) in effects.iter().enumerate() {
+                let Some(effect) = TellersEffect::from_effect(effect) else {
+                    continue;
+                };
+                if let Some((kind, name)) = effect_track_reference(&effect) {
+                    references.push(TrackReference {
+                        track_index,
+                        item_index,
+                        owner_id: item_index.map_or_else(|| track.get_id(), |i| track.items[i].get_id()),
+                        effect_index,
+                        effect_name: effect.effect_name,
+                        enabled: effect.enabled,
+                        kind,
+                        track: name,
+                    });
                 }
             }
+        };
+        push(None, &track.effects);
+        for (item_index, item) in track.items.iter().enumerate() {
+            match item {
+                Item::Clip(clip) => push(Some(item_index), &clip.effects),
+                Item::Composite(stack) => push(Some(item_index), &stack.effects),
+                _ => {}
+            }
         }
-        references
     }
+    references
+}
 
+impl Stack {
     /// The indices of the video tracks `reference` names, as the player
     /// reads it: by `name` or `tellers.ai.timeline_id`, never the effect's
     /// own track.

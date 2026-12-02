@@ -6,10 +6,13 @@ pub trait IdMetadataExt {
 }
 
 fn read_id_from_metadata(meta: &serde_json::Value) -> Option<String> {
+    timeline_id(meta).map(str::to_owned)
+}
+
+pub(crate) fn timeline_id(meta: &serde_json::Value) -> Option<&str> {
     meta.get("tellers.ai")
         .and_then(|v| v.get("timeline_id"))
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
 }
 
 pub(crate) fn write_id_to_metadata(meta: &mut serde_json::Value, id: Option<String>) {

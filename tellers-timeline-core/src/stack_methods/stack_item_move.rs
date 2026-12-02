@@ -1,5 +1,7 @@
 use crate::{IdMetadataExt, InsertPolicy, Item, OverlapPolicy, Seconds, Stack, TrackKind};
 
+use super::{move_item_for_placement, MoveTrim};
+
 impl Stack {
     /// Move an item identified by `item_id` to `dest_time` on the track with `dest_track_id`.
     ///
@@ -34,7 +36,7 @@ impl Stack {
         })
     }
 
-    pub(super) fn move_item_at_time_unchecked(
+    pub(crate) fn move_item_at_time_unchecked(
         &mut self,
         item_id: &str,
         dest_track_id: &str,
@@ -43,17 +45,37 @@ impl Stack {
         insert_policy: InsertPolicy,
         overlap_policy: OverlapPolicy,
     ) -> bool {
-        if let Some(moved) = self.move_split_edit_column(
-            item_id,
-            dest_track_id,
-            dest_time,
-            replace_with_gap,
-            insert_policy,
-            overlap_policy,
-        ) {
-            return moved;
+        self.move_item_at_time_with_trim(
+            item_id, dest_track_id, dest_time, replace_with_gap, insert_policy, overlap_policy, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn move_item_at_time_with_trim(
+        &mut self,
+        item_id: &str,
+        dest_track_id: &str,
+        dest_time: Seconds,
+        replace_with_gap: bool,
+        insert_policy: InsertPolicy,
+        overlap_policy: OverlapPolicy,
+        trim: Option<MoveTrim>,
+    ) -> bool {
+        if trim.is_none() {
+            if let Some(moved) = self.move_split_edit_column(
+                item_id,
+                dest_track_id,
+                dest_time,
+                replace_with_gap,
+                insert_policy,
+                overlap_policy,
+            ) {
+                return moved;
+            }
         }
-        let carried = self.attached_transitions(item_id, dest_track_id, dest_time);
+        let carried = self.attached_transitions(
+            item_id, dest_track_id, trim.map_or(dest_time, |trim| trim.start),
+        );
         let moved = self.move_item_at_time_inner(
             item_id,
             dest_track_id,
@@ -61,6 +83,7 @@ impl Stack {
             replace_with_gap,
             insert_policy,
             overlap_policy,
+            trim,
         );
         if moved {
             self.reattach_transitions(carried);
@@ -162,6 +185,7 @@ impl Stack {
             replace_with_gap,
             insert_policy,
             overlap_policy,
+            None,
         ) {
             *self = backup;
             return false;
@@ -170,6 +194,7 @@ impl Stack {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn move_item_at_time_inner(
         &mut self,
         item_id: &str,
@@ -178,6 +203,7 @@ impl Stack {
         replace_with_gap: bool,
         insert_policy: InsertPolicy,
         overlap_policy: OverlapPolicy,
+        trim: Option<MoveTrim>,
     ) -> bool {
         if let Some(plan) = self.tellers_group_move_plan(item_id, dest_track_id, dest_time) {
             let backup = self.clone();
@@ -188,6 +214,7 @@ impl Stack {
                 replace_with_gap,
                 insert_policy,
                 overlap_policy,
+                trim,
             ) {
                 *self = backup;
                 return false;
@@ -202,11 +229,13 @@ impl Stack {
             replace_with_gap,
             insert_policy,
             overlap_policy,
+            trim,
         )
     }
 
     /// Lift the entire selection before placing any member. Ripple deletion must
     /// not shift a group member that has already reached its destination.
+    #[allow(clippy::too_many_arguments)]
     fn move_group_plan(
         &mut self,
         snapshot: &Stack,
@@ -215,6 +244,7 @@ impl Stack {
         replace_with_gap: bool,
         insert_policy: InsertPolicy,
         overlap_policy: OverlapPolicy,
+        trim: Option<MoveTrim>,
     ) -> bool {
         let mut columns = Vec::new();
         let mut targets = Vec::new();
@@ -261,8 +291,14 @@ impl Stack {
             return false;
         };
         let adjustment = resolved - requested;
-        for (_, time, _) in &mut columns {
+        let is_anchor = |members: &[super::SyncedMoveItem]| {
+            members.iter().any(|m| m.is_selected && m.item.get_id().as_deref() == Some(selected_id))
+        };
+        for (_, time, members) in &mut columns {
             *time += adjustment;
+            if let Some(trim) = trim.filter(|_| is_anchor(members)) {
+                *time = trim.start;
+            }
             if *time < 0.0 {
                 return false;
             }
@@ -276,6 +312,10 @@ impl Stack {
                 return false;
             };
             let Some(selected) = members.iter().find(|m| m.is_selected) else {
+                return false;
+            };
+            let column_trim = trim.filter(|_| is_anchor(&members));
+            let Some(primary_item) = move_item_for_placement(&selected.item, column_trim) else {
                 return false;
             };
             // Partners in slot order (nearest the owner first), as the
@@ -297,27 +337,35 @@ impl Stack {
                     return false;
                 };
                 source_tracks.push(source);
+                let placed_item = if member.is_selected {
+                    None
+                } else {
+                    let Some(item) = move_item_for_placement(&member.item, column_trim) else {
+                        return false;
+                    };
+                    Some(item)
+                };
                 if let Some(id) = member.item.get_id() {
                     expected.push((
                         id,
                         time,
-                        member.item.duration(),
+                        placed_item.as_ref().unwrap_or(&primary_item).duration(),
                         crate::item_link_group_id(&member.item),
                     ));
                 }
-                if member.is_selected {
+                let Some(placed_item) = placed_item else {
                     continue;
-                }
+                };
                 match member.track_kind {
                     TrackKind::Audio => {
                         let slot = snapshot.partner_slot_order(owner, member.track_index);
-                        audio_partners.push((slot, member.item.clone(), source));
+                        audio_partners.push((slot, placed_item, source));
                     }
                     TrackKind::Video => {
                         if video.is_some() {
                             return false;
                         }
-                        video = Some(member.item.clone());
+                        video = Some(placed_item);
                         if snapshot.children[selected.track_index].get_id().as_deref()
                             == Some(&track_id)
                         {
@@ -334,18 +382,19 @@ impl Stack {
                 .unzip();
             let old_start =
                 snapshot.children[selected.track_index].start_time_of_item(selected.item_index);
+            let landing_is_free = self.move_landing_is_free(dest, time, primary_item.duration(), &[]);
             if self
                 .insert_synced_item_at_time(
                     dest,
                     time,
                     None,
-                    selected.item.clone(),
+                    primary_item,
                     Self::effective_move_overlap_policy(
                         overlap_policy,
                         Some(old_start),
                         time,
                         // Every member is already lifted off the stack.
-                        self.move_landing_is_free(dest, time, selected.item.duration(), &[]),
+                        landing_is_free,
                     ),
                     InsertPolicy::SplitAndInsert,
                     (!audio.is_empty()).then_some(audio),
@@ -410,6 +459,7 @@ impl Stack {
     /// as a unit; all other clips, including link groups and unsynced items, share
     /// the same delete + insert path with cluster propagation. This is the
     /// group-unaware move used as a building block by `move_item_at_time`.
+    #[allow(clippy::too_many_arguments)]
     fn move_item_at_time_single(
         &mut self,
         item_id: &str,
@@ -418,6 +468,7 @@ impl Stack {
         replace_with_gap: bool,
         insert_policy: InsertPolicy,
         overlap_policy: OverlapPolicy,
+        trim: Option<MoveTrim>,
     ) -> bool {
         if !self.move_keeps_track_kind(item_id, dest_track_id) {
             return false;
@@ -426,7 +477,7 @@ impl Stack {
         // clips. Dropping a clip at a time inside its own slot on its own track
         // keeps the order, so nothing moves; placing it would leave the lifted
         // slot's gap behind.
-        if overlap_policy == OverlapPolicy::Push && !replace_with_gap {
+        if trim.is_none() && overlap_policy == OverlapPolicy::Push && !replace_with_gap {
             if let Some((track_index, item_index, item)) = self.get_item(item_id) {
                 let start = self.children[track_index].start_time_of_item(item_index);
                 if self.children[track_index].get_id().as_deref() == Some(dest_track_id)
@@ -449,6 +500,7 @@ impl Stack {
                 replace_with_gap,
                 insert_policy,
                 overlap_policy,
+                trim,
             );
         }
 
@@ -459,6 +511,7 @@ impl Stack {
             replace_with_gap,
             insert_policy,
             overlap_policy,
+            trim,
         )
     }
 
@@ -554,6 +607,7 @@ impl Stack {
                     replace_with_gap,
                     InsertPolicy::InsertBefore,
                     overlap_policy,
+                    None,
                 );
             }
         }

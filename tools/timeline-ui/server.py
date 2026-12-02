@@ -2,9 +2,9 @@
 """Visual test UI for tellers-timeline.
 
 Serves a small browser timeline (index.html) backed by the Python bindings.
-Every action in the UI is turned into a real call on a `Stack` held in memory,
-so what you see is what the library actually did. No media data is needed:
-clips just carry a placeholder URL.
+Actions use the Python bindings on an in-memory timeline. With lock rules
+active, edits go through the revisioned TimelineEditor. Clips can use
+placeholder URLs.
 
 Run:  python tools/timeline-ui/server.py [--port 8765] [--no-browser]  (PORT or TIMELINE_UI_PORT sets the default)
 Or:   VS Code -> F5 -> "Timeline test UI"
@@ -18,11 +18,15 @@ import os
 import sys
 import threading
 import traceback
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Optional
 
-from tellers_timeline import Clip, Gap, Item, MediaReference, Stack, Timeline, Track, Transition, tellers_effect_specs
+from tellers_timeline import (
+    Clip, Gap, Item, MediaReference, Stack, Timeline, TimelineEditError,
+    TimelineEditor, Track, Transition, tellers_effect_specs,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EFFECT_SPECS = tellers_effect_specs()
@@ -122,15 +126,20 @@ def describe_item(spec: dict) -> str:
 
 
 class State:
-    def __init__(self) -> None:
-        self.stack = Stack()
+    def __init__(self, stack: Optional[Stack] = None) -> None:
+        self.stack = stack if stack is not None else Stack()
         self.history: list[str] = []
         self.log: list[dict] = []
         # Open compounds, outermost first. While one is open, self.stack holds
         # its tracks (see open_compound).
         self.frames: list[dict] = []
         self.lock = threading.Lock()
-        self.reset()
+        self.edit_policy = {"ripple_mode": "reject", "rules": []}
+        self.edit_revision = {"timeline": 0, "policy": 0}
+        self.editor: Optional[TimelineEditor] = None
+        self.edit_history: list[Timeline] = []
+        if stack is None:
+            self.reset()
 
     # -- snapshots --------------------------------------------------------- #
     def snapshot(self) -> str:
@@ -143,8 +152,42 @@ class State:
         self.history.append(self.snapshot())
         del self.history[:-MAX_HISTORY]
 
+    @property
+    def composition_path(self) -> list[str]:
+        return [frame["id"] for frame in self.frames]
+
+    def document(self) -> Timeline:
+        """Assemble the root document when turning on locks inside a compound."""
+        stack = self.stack
+        for frame in reversed(self.frames):
+            root = Timeline.parse_json(frame["outer"]).get_stack()
+            if not root.set_composite_tracks(frame["id"], stack.tracks()):
+                raise ValueError(f"composite {frame['id']!r} is gone")
+            stack = root
+        return Timeline(stack)
+
+    def show_document(self, document: Timeline) -> None:
+        """Refresh the current scope and its breadcrumbs from a committed root."""
+        stack = document.get_stack()
+        for index, frame in enumerate(self.frames):
+            found = stack.get_item(frame["id"])
+            if found is None or not found[2].is_composite():
+                del self.frames[index:]
+                self.history = frame["history"]
+                break
+            frame["outer"] = Timeline(stack).to_json(pretty=False)
+            stack = stack.composite_stack(frame["id"])
+        self.stack = stack
+
+    def clear_edit_history(self) -> None:
+        self.edit_history.clear()
+        self.history.clear()
+        for frame in self.frames:
+            frame["history"].clear()
+
     # -- view model -------------------------------------------------------- #
-    def view(self, result: Any = None, call: Optional[str] = None, error: Optional[str] = None) -> dict:
+    def view(self, result: Any = None, call: Optional[str] = None,
+             error: Optional[str] = None, edit_error: Optional[dict] = None) -> dict:
         timeline = Timeline(self.stack)
         drifts = dict(self.stack.out_of_sync_items())
         tracks = []
@@ -235,9 +278,15 @@ class State:
             "result": result,
             "call": call,
             "error": error,
+            "edit_error": edit_error,
             "log": self.log[-MAX_LOG:],
-            "can_undo": bool(self.history),
+            "can_undo": bool(self.edit_history if self.editor else self.history),
             "compound_path": [{"id": f["id"], "name": f["name"]} for f in self.frames],
+            "edit_policy": self.edit_policy,
+            "edit_revision": self.edit_revision,
+            "locked_ranges": self.editor.locked_ranges(
+                self.edit_policy, self.composition_path
+            ) if self.editor else [],
         }
 
     # -- compounds ----------------------------------------------------------- #
@@ -262,9 +311,11 @@ class State:
         frame = self.frames.pop()
         tracks = self.stack.tracks()
         self.restore(frame["outer"])
+        self.history = frame["history"]
+        if self.editor:
+            return frame["name"]
         if not self.stack.set_composite_tracks(frame["id"], tracks):
             raise ValueError(f"composite {frame['id']!r} is gone")
-        self.history = frame["history"]
         self.history.append(frame["outer"])  # undo the whole compound edit at once
         del self.history[:-MAX_HISTORY]
         return frame["name"]
@@ -462,8 +513,9 @@ def op_sample(state: State, p: dict):
 
 @op("load_json")
 def op_load_json(state: State, p: dict):
+    document = Timeline.parse_json(p["json"] if isinstance(p["json"], str) else json.dumps(p["json"]))
     state.close_all_compounds()
-    state.restore(p["json"] if isinstance(p["json"], str) else json.dumps(p["json"]))
+    state.stack = document.get_stack()
     return True, "Timeline.parse_json(...).get_stack()"
 
 
@@ -478,11 +530,21 @@ def op_close_compound(state: State, p: dict):
     if not state.frames:
         return False, "close_compound (no compound open)"
     name = state.close_compound()
+    if state.editor:
+        return name, f"close {name!r}  # return to committed parent"
     return name, f"outer.set_composite_tracks(<id>, stack.tracks())  # close {name!r}, back to the outer stack"
 
 
 @op("undo", mutates=False)
 def op_undo(state: State, p: dict):
+    if state.editor:
+        if not state.edit_history:
+            return False, "undo (nothing to undo under this policy)"
+        document = state.edit_history.pop()
+        state.edit_revision = {**state.edit_revision, "timeline": state.edit_revision["timeline"] + 1}
+        state.editor = TimelineEditor(document, state.edit_revision["timeline"], state.edit_revision["policy"])
+        state.show_document(document)
+        return True, "undo guarded edit"
     if not state.history:
         return False, "undo (nothing to undo)"
     state.restore(state.history.pop())
@@ -891,6 +953,197 @@ def op_get_item(state: State, p: dict):
 # --------------------------------------------------------------------------- #
 
 
+@op("set_edit_policy", mutates=False)
+def op_set_edit_policy(state: State, p: dict):
+    proposed = p["policy"]
+    if not isinstance(proposed, dict):
+        raise ValueError("The edit policy must be a JSON object.")
+    rules = proposed.get("rules", [])
+    if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+        raise ValueError("Policy rules must be a list of objects.")
+    policy = {
+        "ripple_mode": "reject",
+        **proposed,
+        "rules": [
+            {**rule, "id": uuid.uuid4().hex} if rule.get("id") is None else rule
+            for rule in rules
+        ],
+    }
+    if policy == state.edit_policy:
+        return state.edit_policy, None
+    editor = state.editor or TimelineEditor(
+        state.document(), state.edit_revision["timeline"], state.edit_revision["policy"],
+    )
+    editor.apply(state.edit_revision, policy, [])
+    state.edit_revision = editor.advance_policy_revision()
+    state.edit_policy = policy
+    if state.editor or policy["rules"]:
+        state.clear_edit_history()
+    state.editor = editor if policy["rules"] else None
+    if state.editor:
+        state.show_document(editor.timeline)
+    return policy, "set edit policy"
+
+
+EFFECT_OPS = {
+    "push_effect", "remove_effect", "move_effect", "set_effect_enabled",
+    "set_effect_parameter", "clear_effects",
+}
+DOCUMENT_OPS = {"reset", "sample", "load_json"}
+
+
+def guarded_effect(state: State, name: str, p: dict) -> dict:
+    # Resolve the effect list with the same helpers as the ordinary debugger.
+    # Only the list is submitted to the editor. Its isolated copy stays private.
+    draft = State(stack=state.stack)
+    result, call = OPS[name](draft, p)
+    if result is False:
+        raise ValueError(f"refused: {call}")
+    if p.get("item_id"):
+        item = draft.stack.get_item(p["item_id"])[2]
+        return {
+            "op": "set_item_effects", "item_id": p["item_id"],
+            "effects": json.loads(str(item)).get("effects", []),
+        }
+    if p.get("track_id"):
+        track = draft.stack.get_track_by_id(p["track_id"])[1]
+        return {
+            "op": "set_track_effects", "track_id": p["track_id"],
+            "effects": json.loads(str(track)).get("effects", []),
+        }
+    if state.frames:
+        raise ValueError("Timeline effects are edited at the root while locks are active.")
+    stack = json.loads(draft.snapshot())["tracks"]
+    return {"op": "set_timeline_effects", "effects": stack.get("effects", [])}
+
+
+def guarded_actions(state: State, name: str, p: dict) -> list[dict]:
+    """Translate supported debugger edits. Raw handlers remain gated by default."""
+    item = {"item_id": p.get("id")}
+    track = {"track_id": p.get("id")}
+    overlap = p.get("overlap_policy", "override")
+    sync = p.get("with_sync_clips", True)
+    with_gap = p.get("replace_with_gap", True)
+    if name in {"insert_item", "replace_item"}:
+        media = {
+            "item": json.loads(str(make_item(p["item"]))),
+            "synced_audio": [json.loads(str(make_item(audio))) for audio in p.get("linked_audio") or []],
+        }
+        if name == "replace_item":
+            return [{"op": "replace", **item, **media}]
+        if p.get("mode") == "index" or p.get("linked_video"):
+            raise ValueError("Use a time-based insert with optional linked audio while locks are active.")
+        track_id = state.stack.tracks()[int(p["track_index"])].get_id()
+        return [{
+            "op": "insert", "track_id": track_id, "time": p["time"], **media,
+            "overlap": overlap, "insert": p.get("insert_policy", "split_and_insert"),
+        }]
+    if name == "move_item":
+        if p.get("mode", "time") != "time" or p.get("others"):
+            raise ValueError("Use a time-based move with one selected item while locks are active.")
+        return [{
+            "op": "move", **item, "track_id": p["track_id"], "time": p["time"],
+            "replace_with_gap": with_gap, "overlap": overlap,
+            "insert": p.get("insert_policy", "insert_before_or_after"),
+        }]
+    if name == "delete_item":
+        return [{"op": "delete", **item, "replace_with_gap": with_gap}]
+    if name == "split_item":
+        return [{"op": "split", **item, "time": p["time"]}]
+    if name == "resize_item":
+        return [{
+            "op": "resize", **item, "start": p["start"], "duration": p["duration"],
+            "overlap": overlap, "clamp_to_media": p.get("clamp_to_media", False),
+        }]
+    if name == "modify_item":
+        return [{
+            "op": "trim", **item, "source_start": p["source_start"], "duration": p["duration"],
+            "clamp_to_media": p.get("clamp_to_media", True), "from_start": p.get("resize_from_start", False),
+            "push_following": p.get("push_following", False),
+            "with_sync_clips": p.get("trim_sync_partners", True),
+        }]
+    if name == "set_item_enabled":
+        return [{"op": name, **item, "enabled": p["enabled"], "with_sync_clips": sync}]
+    if name == "set_speed":
+        return [{
+            "op": "set_item_speed", **item, "speed": p["speed"],
+            "preserve_pitch": p.get("preserve_pitch"), "with_sync_clips": sync,
+        }]
+    if name == "add_track":
+        new_track = Track(kind=p.get("kind") or "video")
+        if p.get("name"):
+            new_track.set_name(p["name"])
+        return [{
+            "op": name, "track": json.loads(str(new_track)),
+            "index": p.get("index", len(state.stack.tracks())),
+        }]
+    if name == "delete_track":
+        return [{"op": name, **track}]
+    if name == "reorder_track":
+        return [{"op": name, **track, "index": p["index"]}]
+    if name == "rename_track":
+        actions = []
+        if "name" in p or "enabled" not in p:
+            actions.append({"op": name, **track, "name": p.get("name") or None})
+        if "enabled" in p:
+            actions.append({"op": "set_track_enabled", **track, "enabled": p["enabled"]})
+        return actions
+    if name in {"link_items", "unlink_items", "group_items", "ungroup_items"}:
+        action = {"link_items": "sync_items", "unlink_items": "unsync_items"}.get(name, name)
+        return [{"op": action, "item_ids": p["ids"]}]
+    if name in EFFECT_OPS:
+        return [guarded_effect(state, name, p)]
+    raise ValueError(f"{name} requires an unlocked timeline in this debugger.")
+
+
+def perform_operation(state: State, name: str, p: dict) -> tuple[Any, Optional[str]]:
+    """Dispatch an HTTP operation while holding the state's lock."""
+    handler = OPS[name]
+    mutates = getattr(handler, "mutates", True)
+    if mutates or name in {"set_edit_policy", "undo", "open_compound", "close_compound"}:
+        if p.get("edit_revision", state.edit_revision) != state.edit_revision:
+            raise ValueError("Timeline or policy changed. Retry with the refreshed view.")
+        if p.get("composition_path", state.composition_path) != state.composition_path:
+            raise ValueError("The open composition changed. Retry with the refreshed view.")
+    if name in DOCUMENT_OPS and state.editor:
+        draft = State()
+        result = handler(draft, p)
+        state.frames.clear()
+        state.clear_edit_history()
+        state.stack = draft.stack
+        state.editor = None
+        state.edit_policy = {**state.edit_policy, "rules": []}
+        state.edit_revision = {
+            "timeline": state.edit_revision["timeline"] + 1,
+            "policy": state.edit_revision["policy"] + 1,
+        }
+        return result
+    if mutates and state.editor:
+        commands = [
+            {"composition_path": state.composition_path, "action": action}
+            for action in guarded_actions(state, name, p)
+        ]
+        before = state.editor.timeline
+        outcome = state.editor.apply(state.edit_revision, state.edit_policy, commands)
+        if outcome["revision"] != state.edit_revision:
+            state.edit_revision = outcome["revision"]
+            state.edit_history.append(before)
+            del state.edit_history[:-MAX_HISTORY]
+            state.show_document(state.editor.timeline)
+        return outcome, f"TimelineEditor.apply(…, {_fmt(commands)})"
+    if mutates:
+        state.push_history()
+    try:
+        result, call = handler(state, p)
+    except Exception:
+        if mutates:
+            state.restore(state.history.pop())
+        raise
+    if mutates or (name in {"undo", "close_compound"} and result and not state.editor):
+        state.edit_revision = {**state.edit_revision, "timeline": state.edit_revision["timeline"] + 1}
+    return result, call
+
+
 STATE = State()
 
 
@@ -938,18 +1191,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": f"bad JSON body: {exc}"})
             return
         with STATE.lock:
-            mutates = getattr(handler, "mutates", True)
-            if mutates:
-                STATE.push_history()
             try:
-                result, call = handler(STATE, params)
+                result, call = perform_operation(STATE, name, params)
             except Exception as exc:  # report library errors to the UI
-                if mutates:
-                    STATE.restore(STATE.history.pop())
                 err = f"{type(exc).__name__}: {exc}"
-                traceback.print_exc()
+                details = exc.details if isinstance(exc, TimelineEditError) else None
+                if not isinstance(exc, ValueError):
+                    traceback.print_exc()
                 STATE.log.append({"call": f"{name}({json.dumps(params)[:200]})", "result": None, "error": err})
-                self._send_json(400, STATE.view(error=err))
+                del STATE.log[:-MAX_LOG]
+                self._send_json(400, STATE.view(error=err, edit_error=details))
                 return
             if call:
                 STATE.log.append({"call": call, "result": _jsonable(result), "error": None})

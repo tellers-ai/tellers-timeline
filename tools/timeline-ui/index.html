@@ -32,6 +32,27 @@
   #toolbar .title { font-weight: 600; color: var(--fg); }
   #status { margin-left: auto; color: var(--fg2); }
 
+  /* lock controls */
+  #btnLocks.active { color: #ffcd80; border-color: #99723d; }
+  #lockPanel { background: var(--bg2); border-bottom: 1px solid var(--line); padding: 10px 12px; max-height: 36vh; overflow: auto; }
+  #lockPanel label { display: inline-flex; gap: 5px; align-items: center; color: var(--fg2); }
+  .lock-settings, #lockForm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+  #lockForm { margin: 8px 0; }
+  #lockName { width: 145px; }
+  #lockScope { max-width: 250px; }
+  #lockStart, #lockEnd { width: 74px; }
+  .lock-help, .lock-scope { color: var(--fg2); }
+  .lock-key { display: inline-flex; align-items: center; gap: 6px; color: #ffcd80; }
+  .lock-key::before { content: ""; width: 14px; height: 12px; border-radius: 2px; background: repeating-linear-gradient(135deg, #6c4925 0 3px, #dba357 3px 5px); }
+  #lockList { list-style: none; padding: 0; margin: 8px 0; }
+  #lockList li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 4px 0; overflow-wrap: anywhere; }
+  #lockList li + li { border-top: 1px solid var(--line); }
+  #lockList button { margin-left: auto; }
+  #lockPanel summary { color: var(--fg2); cursor: pointer; }
+  #lockJson { display: block; width: min(100%, 800px); min-height: 110px; margin: 6px 0; background: var(--bg); color: var(--fg); border: 1px solid var(--line); padding: 6px; }
+  .lock-span { position: absolute; top: 0; bottom: 0; pointer-events: none; border-inline: 1px solid rgba(255,196,105,.65); background: repeating-linear-gradient(135deg, rgba(93,56,19,.25) 0 5px, rgba(255,179,73,.27) 5px 8px); }
+  .item .lock-span { background: repeating-linear-gradient(135deg, rgba(34,24,17,.4) 0 5px, rgba(255,195,102,.4) 5px 8px); }
+
   /* compound breadcrumbs: shown while a compound's tracks are open */
   #crumbs { display: none; align-items: center; gap: 8px; padding: 5px 10px; background: #2d2559; border-bottom: 1px solid #6b4fd8; }
   #crumbs.open { display: flex; }
@@ -183,6 +204,7 @@
     <button id="btnNormalize" title="stack.normalize_track_order(): make every group contiguous, owner on top">Normalize</button>
     <button id="btnPrune" title="stack.prune_empty_partner_tracks(): remove empty auto-named partner tracks">Prune</button>
     <button id="btnTimelineFx" title="Timeline-wide tellers effects (timeline.*_tellers_effect*)">Timeline fx</button>
+    <button id="btnLocks" aria-controls="lockPanel" aria-expanded="false">Locks</button>
   </div>
   <div class="group">
     <label class="opt" title="prod = the app editor's drag rules: plain drag overwrites and leaves a gap; hold ⇧ while dragging/resizing to ripple (push). manual = the selects below.">Policy <select id="preset"><option value="prod">prod (app editor, ⇧ = ripple)</option><option value="manual">manual</option></select></label>
@@ -211,6 +233,31 @@
 </div>
 
 <div id="crumbs"></div>
+
+<section id="lockPanel" aria-label="Timeline edit locks" hidden>
+  <div class="lock-settings">
+    <label>Ripple mode
+      <select id="rippleMode"><option value="reject">Reject</option><option value="split_at_boundary">Split at boundary</option></select>
+    </label>
+    <span class="lock-help" id="rippleHelp"></span>
+    <span class="lock-key">Protected time</span>
+  </div>
+  <form id="lockForm">
+    <label>Rule <select id="lockKind"><option value="deny">Lock</option><option value="allow_only">Allow only</option></select></label>
+    <label>Name <input type="text" id="lockName" placeholder="Optional"></label>
+    <label>Scope <select id="lockScope"></select></label>
+    <label>From (s) <input type="number" id="lockStart" min="0" step="any" placeholder="Start"></label>
+    <label>Until (s) <input type="number" id="lockEnd" min="0" step="any" placeholder="Open"></label>
+    <button type="submit" class="primary">Add rule</button>
+  </form>
+  <ul id="lockList" aria-label="Active edit rules"></ul>
+  <details>
+    <summary>Policy JSON</summary>
+    <textarea id="lockJson" class="mono" aria-label="Policy JSON" spellcheck="false"></textarea>
+    <button id="btnApplyPolicy">Apply policy</button>
+  </details>
+  <div id="lockMessage" class="err" role="status"></div>
+</section>
 
 <div id="scroller">
   <div id="canvas">
@@ -310,6 +357,8 @@
   let playhead = 0;
   let pps = 60;                    // pixels per second
   let clipCounter = 1;
+  const hasLocks = () => (S?.edit_policy?.rules?.length ?? 0) > 0;
+  const compositionPath = () => (S?.compound_path ?? []).map(f => f.id);
   const cfg = JSON.parse(localStorage.getItem('ttl-ui') || '{}');
 
   const el = {
@@ -317,12 +366,13 @@
     playhead: $('#playhead'), dropline: $('#dropline'), ghost: $('#ghost'), droptip: $('#droptip'),
     status: $('#status'), menu: $('#menu'),
   };
+  const defaultHint = $('#hint').textContent;
   const isProd = () => $('#preset').value === 'prod';
   // In prod mode an insert uses the app's asset-drop policy (push, no split).
   const opts = () => ({
     overlap_policy: isProd() ? 'push' : $('#overlap').value,
     insert_policy: isProd() ? 'insert_before_or_after' : $('#insertPolicy').value,
-    mode: isProd() ? 'time' : $('#mode').value,
+    mode: isProd() || hasLocks() ? 'time' : $('#mode').value,
     replace_with_gap: $('#gapOnMove').checked,
     clamp_to_media: $('#clamp').checked,
   });
@@ -334,6 +384,7 @@
   // every gap keeps its size, and the items it passes shift by its duration.
   function prodMovePolicy(shift) {
     if (!shift) return { mode: 'time', overlap_policy: 'override', insert_policy: 'split_and_insert', replace_with_gap: true };
+    if (hasLocks()) return { mode: 'time', overlap_policy: 'push', insert_policy: 'insert_before_or_after', replace_with_gap: false };
     return { mode: 'index', overlap_policy: 'push', replace_with_gap: false };
   }
   // The item boundary nearest `px` on the track: items whose middle is left of
@@ -349,10 +400,11 @@
     if (handle === 'r' && dur < it.duration - 1e-6) return 'override';
     return 'push';
   }
-  const policyTag = p => p.mode === 'index' ? 'reorder (index)' : `overwrite (${p.replace_with_gap ? 'gap' : 'no gap'})`;
+  const policyTag = p => p.mode === 'index' ? 'reorder (index)' : `${p.overlap_policy === 'push' ? 'push' : 'overwrite'} (${p.replace_with_gap ? 'gap' : 'no gap'})`;
   function syncPresetUI() {
     $$('.manual-only').forEach(l => l.classList.toggle('off', isProd()));
-    $('#mode').disabled = isProd();
+    $('#mode').disabled = isProd() || hasLocks();
+    $('#mode').title = hasLocks() ? 'Locked edits use the time-based editor.' : '';
   }
   const snapT = t => { const s = parseFloat($('#snap').value); return s ? Math.round(t / s) * s : t; };
   const fmt = t => (Math.round(t * 1000) / 1000).toString();
@@ -377,25 +429,188 @@
     el.status.textContent = op + '…';
     let res;
     try {
-      res = await fetch('/api/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params) });
+      const context = S ? { edit_revision: S.edit_revision, composition_path: compositionPath() } : {};
+      res = await fetch('/api/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...context, ...params }) });
     } catch (e) {
       el.status.textContent = 'server unreachable';
       showResult({ error: 'server unreachable: ' + e });
       return null;
     }
     const state = await res.json();
+    if (!state.tracks) { showResult(state); activateTab('result'); return state; }
     S = state;
-    el.status.textContent = state.error ? 'error' : 'ok';
+    el.status.textContent = state.edit_error?.violations?.length ? 'blocked by lock' : state.error ? 'error' : 'ok';
     // drop selections that no longer exist
     const ids = new Set(allItems().map(i => i.id));
     selected = new Set([...selected].filter(id => ids.has(id)));
+    if (state.result?.splits && op !== 'split_item') selectEditedFragments(state.result.splits, ids);
+    if ((fxCtx?.item_id && !ids.has(fxCtx.item_id)) || (fxCtx?.track_id && !trackById(fxCtx.track_id))) {
+      $('#popFx').classList.remove('open');
+    }
     render();
+    renderLocks();
     showResult(state);
+    if (state.error) activateTab('result');
     return state;
   }
   const allItems = () => (S ? S.tracks.flatMap(t => t.items.map(i => ({ ...i, track: t }))) : []);
   const findItem = id => allItems().find(i => i.id === id);
   const trackById = id => S.tracks.find(t => t.id === id);
+
+  // ------------------------------------------------------------- locks
+  let shownPolicyRevision = null;
+  function renderLocks() {
+    const policy = S.edit_policy;
+    const rules = policy.rules;
+    $('#btnLocks').classList.toggle('active', rules.length > 0);
+    $('#btnLocks').textContent = rules.length ? `Locks (${rules.length})` : 'Locks';
+    for (const id of ['btnSanitize', 'btnNormalize', 'btnPrune']) {
+      $('#' + id).disabled = hasLocks();
+      $('#' + id).setAttribute('aria-description', hasLocks() ? 'Available while edit locks are inactive.' : '');
+    }
+    $('#btnTimelineFx').disabled = hasLocks() && compositionPath().length > 0;
+    $('#btnReset').title = 'Empty stack with one video track' + (hasLocks() ? ' and clear its locks' : '');
+    $('#btnSample').title = 'Load a sample layout' + (hasLocks() ? ' and clear the current locks' : '');
+    $('#btnLoadJson').title = hasLocks() ? 'Load a new stack and clear the current locks.' : '';
+    $('#hint').textContent = hasLocks()
+      ? 'drag = move · ⇧drag = push (prod) · edges = resize · dbl-click lane = insert · right-click = edit menu · dbl-click compound = open · ⌘Z = undo'
+      : defaultHint;
+    syncPresetUI();
+    if ($('#lockPanel').hidden) return;
+
+    const mode = policy.ripple_mode ?? 'reject';
+    $('#rippleMode').value = mode;
+    $('#rippleHelp').textContent = mode === 'reject'
+      ? 'An edit fails if any of its changes reach protected time.'
+      : 'Edits can stop or split at a lock edge to keep protected clips in place.';
+    const scope = $('#lockScope');
+    const previous = scope.value;
+    const path = compositionPath();
+    scope.replaceChildren(new Option(S.compound_path.at(-1)?.name ?? 'Whole timeline', ''));
+    const tracks = document.createElement('optgroup');
+    tracks.label = 'Tracks';
+    const items = document.createElement('optgroup');
+    items.label = 'Clips and compounds';
+    for (const t of S.tracks) {
+      tracks.append(new Option(`#${t.index} ${t.name || t.kind}`, 'track:' + t.id));
+      for (const i of t.items) {
+        if (i.kind === 'clip' || i.kind === 'composite')
+          items.append(new Option(`#${t.index} ${i.name || i.id} · ${fmt(i.start)}s`, 'item:' + i.id));
+      }
+    }
+    scope.append(tracks, items);
+    if ([...scope.options].some(o => o.value === previous)) scope.value = previous;
+    const regionLabel = r => {
+      const target = [];
+      const within = r.composition_path ?? [];
+      const here = within.length === path.length && within.every((id, i) => id === path[i]);
+      if (within.length) target.push(here ? S.compound_path.map(f => f.name).join(' › ') : within.join(' › '));
+      if (r.track_ids?.length) target.push(r.track_ids.map(id => (here && trackById(id)?.name) || id).join(', '));
+      if (r.item_ids?.length) target.push(r.item_ids.map(id => (here && findItem(id)?.name) || id).join(', '));
+      if (!target.length) target.push('Whole timeline');
+      if (r.start_seconds != null || r.end_seconds != null)
+        target.push(r.end_seconds == null ? `from ${fmt(r.start_seconds)}s` : `${fmt(r.start_seconds ?? 0)}s to ${fmt(r.end_seconds)}s`);
+      return target.join(' · ');
+    };
+    const list = $('#lockList');
+    list.replaceChildren();
+    if (!rules.length) {
+      const empty = document.createElement('li');
+      empty.className = 'lock-help';
+      empty.textContent = 'No active rules.';
+      list.append(empty);
+    }
+    for (const rule of rules) {
+      const row = document.createElement('li');
+      const name = document.createElement('strong');
+      name.textContent = rule.name || (rule.kind === 'deny' ? 'Lock' : 'Allow only');
+      const scopeLabel = document.createElement('span');
+      scopeLabel.className = 'lock-scope';
+      scopeLabel.textContent = (rule.name ? (rule.kind === 'deny' ? 'Lock · ' : 'Allow only · ') : '') + rule.regions.map(regionLabel).join(' or ');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + name.textContent);
+      remove.addEventListener('click', () => setPolicy({ ...policy, rules: rules.filter(r => r.id !== rule.id) }));
+      row.append(name, scopeLabel, remove);
+      list.append(row);
+    }
+    if (shownPolicyRevision !== S.edit_revision.policy) {
+      $('#lockJson').value = JSON.stringify(policy, null, 2);
+      shownPolicyRevision = S.edit_revision.policy;
+    }
+  }
+  async function setPolicy(policy) {
+    $('#lockMessage').textContent = '';
+    const state = await api('set_edit_policy', { policy });
+    $('#lockMessage').textContent = state?.error ?? (state ? '' : 'Server unreachable.');
+    return state;
+  }
+  $('#btnLocks').addEventListener('click', e => {
+    const panel = $('#lockPanel');
+    panel.hidden = !panel.hidden;
+    e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden && S) renderLocks();
+  });
+  $('#rippleMode').addEventListener('change', e => setPolicy({ ...S.edit_policy, ripple_mode: e.target.value }));
+  $('#lockForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!S) return;
+    const region = { composition_path: compositionPath() };
+    const [scope, ...id] = $('#lockScope').value.split(':');
+    if (scope === 'track') region.track_ids = [id.join(':')];
+    if (scope === 'item') region.item_ids = [id.join(':')];
+    if ($('#lockStart').value !== '') region.start_seconds = $('#lockStart').valueAsNumber;
+    if ($('#lockEnd').value !== '') region.end_seconds = $('#lockEnd').valueAsNumber;
+    const rule = { kind: $('#lockKind').value, regions: [region] };
+    const name = $('#lockName').value.trim();
+    if (name) rule.name = name;
+    const policy = S.edit_policy;
+    const state = await setPolicy({ ...policy, rules: [...policy.rules, rule] });
+    if (state && !state.error) $('#lockName').value = '';
+  });
+  $('#btnApplyPolicy').addEventListener('click', () => {
+    let policy;
+    try { policy = JSON.parse($('#lockJson').value); }
+    catch (e) { $('#lockMessage').textContent = e.message; return; }
+    setPolicy(policy);
+  });
+
+  function selectEditedFragments(splits, ids) {
+    const path = compositionPath();
+    for (const split of splits) {
+      if (split.composition_path.length !== path.length || split.composition_path.some((id, i) => id !== path[i])) continue;
+      const fragment = split.left_id === split.original_id ? split.right_id : split.left_id;
+      if (!ids.has(fragment)) continue;
+      if (selected.delete(split.original_id)) selected.add(fragment);
+      if (fxCtx?.item_id === split.original_id) fxCtx.item_id = fragment;
+    }
+  }
+
+  function rangesByTrack() {
+    const tracks = new Map();
+    for (const range of S.locked_ranges) {
+      if (!tracks.has(range.track_id)) tracks.set(range.track_id, new Map());
+      const items = tracks.get(range.track_id);
+      if (!items.has(range.item_id)) items.set(range.item_id, []);
+      items.get(range.item_id).push(range);
+    }
+    return tracks;
+  }
+
+  function drawLocks(target, ranges, start, end) {
+    for (const range of ranges ?? []) {
+      const left = Math.max(start, range.start_seconds);
+      const right = Math.min(end, range.end_seconds ?? end);
+      if (left >= right) continue;
+      const span = document.createElement('div');
+      span.className = 'lock-span';
+      span.setAttribute('aria-hidden', 'true');
+      span.style.left = `${(left - start) * pps}px`;
+      span.style.width = `${(right - left) * pps}px`;
+      target.append(span);
+    }
+  }
 
   // ------------------------------------------------------------- rendering
   function totalDuration() { return Math.max(10, ...S.tracks.map(t => t.duration)); }
@@ -411,10 +626,11 @@
     if ($('#reverse').checked) order.reverse();
     el.tracks.innerHTML = '';
     const groups = groupsByTrack();
+    const locked = rangesByTrack();
     for (const t of order) {
       const g = groups.get(t.id);
       if (g && g.owner !== t.id && collapsed.has(g.owner)) continue;
-      el.tracks.appendChild(renderTrack(t, width, g));
+      el.tracks.appendChild(renderTrack(t, width, g, locked.get(t.id)));
     }
     if (!S.tracks.length) {
       const d = document.createElement('div');
@@ -438,8 +654,9 @@
     if (!path.length) return;
     box.innerHTML = `<span class="crumb" data-depth="0">Timeline</span>` +
       path.map((f, i) => ` › <span class="${i === path.length - 1 ? 'here' : 'crumb'}" data-depth="${i + 1}">⧉ ${esc(f.name)}</span>`).join('') +
-      ` <button class="primary" data-depth="${path.length - 1}" title="write these tracks back into the compound">Close compound</button>` +
-      '<span class="note">Editing the compound\'s tracks: every op runs on them. Close writes them back (undo then reverts the whole edit).</span>';
+      ` <button class="primary" data-depth="${path.length - 1}">Close compound</button>` +
+      (hasLocks() ? '<span class="note">Compound edits also check enclosing locks as they commit.</span>' :
+        '<span class="note">Close writes edits back into the compound. Undo then reverts the whole compound edit.</span>');
   }
   $('#crumbs').addEventListener('click', async e => {
     const depth = e.target.dataset.depth;
@@ -479,6 +696,11 @@
     flag.title = `${m.name || 'marker'}${m.comment ? '\n' + m.comment : ''}\n${m.owner_kind} marker ${m.id}` +
       (m.owner_id ? ` on ${m.owner_id}` : '') + `\n@ ${fmt(m.timeline_start)}s` + (m.duration ? ` + ${fmt(m.duration)}s` : '') +
       (m.visible ? '' : '\n(hidden: its clip is trimmed past it)') + (m.created_by ? `\nby ${m.created_by}` : '');
+    if (hasLocks()) {
+      flag.style.cursor = 'default';
+      flag.title += '\nMarker editing is available when locks are inactive.';
+      return d;
+    }
     flag.title += '\n\ndrag = move (set a length in its popover)';
     flag.addEventListener('click', e => {
       e.stopPropagation();
@@ -576,7 +798,7 @@
     return map;
   }
 
-  function renderTrack(t, width, g) {
+  function renderTrack(t, width, g, locked) {
     const row = document.createElement('div');
     const isOwner = g && g.owner === t.id;
     row.className = 'row' + (isOwner ? ' owner' + (collapsed.has(t.id) ? ' collapsed' : '') : (g ? ' partner' : ''));
@@ -619,7 +841,19 @@
     lane.className = 'lane' + (t.enabled ? '' : ' disabled');
     lane.style.width = width + 'px';
     lane.dataset.trackId = t.id;
-    for (const it of t.items) lane.appendChild(it.kind === 'transition' ? renderTransition(it, t) : renderItem(it, t));
+    drawLocks(lane, locked?.get(null), 0, width / pps);
+    for (const it of t.items) {
+      const transition = it.kind === 'transition';
+      const node = transition ? renderTransition(it, t) : renderItem(it, t);
+      const left = transition ? Math.max(0, it.start - it.in_offset) : it.start;
+      const right = transition ? it.start + it.out_offset : it.start + it.duration;
+      const ranges = locked?.get(it.id);
+      if (ranges?.length) {
+        drawLocks(node, ranges, left, right);
+        node.title += '\nProtected: ' + ranges.map(r => `${fmt(r.start_seconds)}s–${fmt(r.end_seconds)}s`).join(', ');
+      }
+      lane.appendChild(node);
+    }
     for (const m of markers()) if (m.track_id === t.id) lane.appendChild(renderMarker(m));
     lane.addEventListener('dblclick', e => {
       if (e.target !== lane) return;
@@ -640,7 +874,7 @@
         ...(t.kind !== 'other' ? [{ label: `Insert ${t.kind} clip + 2 sync audio here`, run: () => insertQuickSynced(t, snapT(time), 2) }] : []),
         { label: 'Set playhead here', run: () => setPlayhead(time) },
         { sep: true },
-        { label: `Add track marker here (${fmt(time)}s)`, run: () => openMarkerPopover(e, { owner_id: t.id, owner_label: `track ${t.id}`, time }) },
+        { label: `Add track marker here (${fmt(time)}s)`, disabled: hasLocks(), run: () => openMarkerPopover(e, { owner_id: t.id, owner_label: `track ${t.id}`, time }) },
       ]);
     });
     row.append(hdr, lane);
@@ -747,7 +981,7 @@
     e.preventDefault();
     const time = clampT((e.clientX - el.ruler.getBoundingClientRect().left) / pps);
     openMenu(e, [
-      { label: `Add timeline marker here (${fmt(time)}s)`, run: () => openMarkerPopover(e, { owner_id: null, owner_label: 'timeline (stack)', time }) },
+      { label: `Add timeline marker here (${fmt(time)}s)`, disabled: hasLocks(), run: () => openMarkerPopover(e, { owner_id: null, owner_label: 'timeline (stack)', time }) },
       { label: 'Set playhead here', run: () => setPlayhead(time) },
     ]);
   });
@@ -768,7 +1002,18 @@
   }
   function showResult(state) {
     const box = $('#tab-result');
-    if (state.error) box.innerHTML = (state.call ? `<div class="call">${esc(state.call)}</div>` : '') + `<div class="err">${esc(state.error)}</div>`;
+    if (state.error) {
+      box.innerHTML = `<div class="err">${esc(state.error)}</div>`;
+      for (const v of state.edit_error?.violations ?? []) {
+        const detail = document.createElement('div');
+        const range = v.range_seconds?.map(fmt).join('–');
+        detail.textContent = [
+          v.rule_name || v.rule_id, range ? range + 's' : '', v.cause,
+          v.track_id, v.item_id,
+        ].filter(Boolean).join(' · ');
+        box.append(detail);
+      }
+    }
     else if (state.call) box.innerHTML = `<div class="call">${esc(state.call)}</div><div class="res">→ ${esc(JSON.stringify(state.result, null, 1))}</div>`;
   }
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -838,7 +1083,7 @@
     } else {
       el.dropline.style.left = `calc(var(--hdr-w) + ${s.time * pps}px)`;
       el.droptip.textContent = `→ track #${track.index} @ ${fmt(s.time)}s`;
-      if (isProd()) el.droptip.textContent += ` · ${policyTag(prodMovePolicy(false))}`;
+      if (isProd()) el.droptip.textContent += ` · ${policyTag(prodMovePolicy(shiftDown(e) && !s.others.length))}`;
       if (s.others.length) el.droptip.textContent += ` · +${s.others.length} selected`;
     }
     previewOthers(s);
@@ -896,9 +1141,9 @@
   // A move the library refused comes back as `result: false`: flash the
   // target lane red and say so in the status, nothing else changed.
   function flashIfRefused(lane, state) {
-    if (!state || state.error || state.result !== false) return;
-    el.status.textContent = 'refused by the library';
-    const row = lane && lane.dataset ? $(`.row[data-track-id="${lane.dataset.trackId}"]`) : null;
+    if (!state || (!state.error && state.result !== false)) return;
+    if (!state.error) el.status.textContent = 'refused by the library';
+    const row = lane ? $(`.row[data-track-id="${CSS.escape(lane.dataset.trackId)}"]`) : null;
     if (row) { row.classList.add('refused'); setTimeout(() => row.classList.remove('refused'), 1900); }
   }
   function cancelDrag() { if (dragState && dragState.moved) { cleanupDrag(); render(); } dragState = null; }
@@ -940,7 +1185,9 @@
     $('#piName').value = `Clip ${clipCounter}`;
     $('#piTime').value = fmt(time != null ? time : playhead);
     $('#piIndex').value = track.items.length;
-    $('#piMode').value = $('#mode').value === 'index' ? 'index' : 'time';
+    $('#piMode').value = !hasLocks() && $('#mode').value === 'index' ? 'index' : 'time';
+    $('#piMode').disabled = hasLocks();
+    $('#piType option[value=linkedvideo]').disabled = hasLocks();
     updateItemPopover();
     place($('#popItem'), anchor, ev);
     $('#piDur').focus();
@@ -1060,11 +1307,11 @@
       { label: 'Delete → leave gap', key: '⌫', run: () => deleteSelected(true) },
       { label: 'Delete → ripple (no gap)', key: '⇧⌫', run: () => deleteSelected(false) },
       { label: 'Replace with new clip…', run: () => openReplacePopover(it, ev) },
-      { label: `Add clip marker here (${fmt(clickT)}s)`, disabled: it.kind !== 'clip' && it.kind !== 'composite', run: () => openMarkerPopover(ev, { owner_id: it.id, owner_label: `clip ${it.name || it.id}`, time: clickT }) },
+      { label: `Add clip marker here (${fmt(clickT)}s)`, disabled: hasLocks() || (it.kind !== 'clip' && it.kind !== 'composite'), run: () => openMarkerPopover(ev, { owner_id: it.id, owner_label: `clip ${it.name || it.id}`, time: clickT }) },
       { label: `${it.enabled ? 'Disable' : 'Enable'} with linked clips`, key: 'E', run: () => toggleEnabled(true) },
       ...(it.link_group_id != null ? [
-        { label: 'Resync (move clips into sync)', run: () => api('resync_item', { id: it.id, keep_split_edits: true }) },
-        { label: 'Resync + trim J / L cuts back', run: () => api('resync_item', { id: it.id, keep_split_edits: false }) },
+        { label: 'Resync (move clips into sync)', disabled: hasLocks(), run: () => api('resync_item', { id: it.id, keep_split_edits: true }) },
+        { label: 'Resync + trim J / L cuts back', disabled: hasLocks(), run: () => api('resync_item', { id: it.id, keep_split_edits: false }) },
       ] : []),
       ...(it.link_group_id != null ? [{ label: `${it.enabled ? 'Disable' : 'Enable'} this clip only`, key: '⇧E', run: () => toggleEnabled(false) }] : []),
       { sep: true },
@@ -1103,8 +1350,8 @@
     const prev = t.items[it.index - 1], next = t.items[it.index + 1];
     const ok = n => n && n.kind !== 'transition';
     return [
-      { label: '⧓ Add transition with previous', disabled: !ok(prev), run: () => openTransitionPopover(ev, { track: t, index: it.index, between: [prev, it] }) },
-      { label: '⧓ Add transition with next', disabled: !ok(next), run: () => openTransitionPopover(ev, { track: t, index: it.index + 1, between: [it, next] }) },
+      { label: '⧓ Add transition with previous', disabled: hasLocks() || !ok(prev), run: () => openTransitionPopover(ev, { track: t, index: it.index, between: [prev, it] }) },
+      { label: '⧓ Add transition with next', disabled: hasLocks() || !ok(next), run: () => openTransitionPopover(ev, { track: t, index: it.index + 1, between: [it, next] }) },
     ];
   }
 
@@ -1134,6 +1381,8 @@
     $('#ptrType').textContent = tr ? tr.transition_type : '(set from kind)';
     $('#ptrDelete').style.display = tr ? '' : 'none';
     $('#ptrOk').textContent = tr ? 'Save' : 'Add';
+    $('#ptrOk').disabled = hasLocks();
+    $('#ptrOk').title = hasLocks() ? 'Manual transition edits are available when locks are inactive.' : '';
     syncTransitionPopover();
     place($('#popTransition'), null, ev);
   }
@@ -1143,6 +1392,7 @@
     $('#ptrColorRow').style.display = k === 'DipToColor' ? '' : 'none';
   }
   async function submitTransitionPopover() {
+    if (hasLocks()) return;
     const ctx = trCtx, tr = ctx.transition, k = $('#ptrKind').value;
     const audio = ctx.track.kind === 'audio';
     const fields = {

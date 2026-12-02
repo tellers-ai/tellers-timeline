@@ -84,7 +84,7 @@ impl Stack {
         })
     }
 
-    fn insert_item_at_time_by_id_unchecked(
+    pub(crate) fn insert_item_at_time_by_id_unchecked(
         &mut self,
         dest_track_id: &str,
         dest_time: Seconds,
@@ -95,7 +95,7 @@ impl Stack {
         synced_video_clip: Option<Item>,
     ) -> Option<InsertItemAtTimeResult> {
         let (dest_track_index, _) = self.get_track_by_id(dest_track_id)?;
-        self.insert_item_at_time(
+        self.insert_item_at_time_unchecked(
             dest_track_index,
             dest_time,
             item,
