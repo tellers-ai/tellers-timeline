@@ -1,6 +1,45 @@
-use crate::{IdMetadataExt, Seconds, Track};
+use crate::{Animatable, IdMetadataExt, Item, Seconds, Track, TrackKind};
 
 use super::track_item_insert::SplitClipInfo;
+
+/// Keep a range within a lifted item, preserving its ID and source mapping.
+pub(crate) fn retain_item_range(item: Item, start: Seconds, end: Seconds) -> Option<Item> {
+    const EPS: Seconds = 1e-9;
+    let duration = item.duration();
+    let end = end.min(duration);
+    if end <= start + EPS {
+        return None;
+    }
+    if start <= EPS && end >= duration - EPS {
+        return Some(item);
+    }
+    if item.is_transition()
+        || (start > EPS
+            && matches!(&item, Item::Clip(clip)
+                if clip.get_speed().is_some_and(|speed| matches!(speed.speed, Animatable::Keyframes { .. }))))
+    {
+        return None;
+    }
+    let id = item.get_id();
+    let mut scratch = Track::new(TrackKind::Video, None);
+    scratch.items.push(item);
+    if end < duration - EPS {
+        scratch.split_at_time(end);
+        scratch.items.truncate(1);
+    }
+    if start > EPS {
+        scratch.split_at_time(start);
+        if scratch.items.len() != 2 {
+            return None;
+        }
+    }
+    let mut fragment = scratch.items.pop()?;
+    if (fragment.duration() - (end - start)).abs() > EPS {
+        return None;
+    }
+    fragment.set_id(id);
+    Some(fragment)
+}
 
 impl Track {
     /// Split the item at `split_time`. Returns split metadata when a clip was split.

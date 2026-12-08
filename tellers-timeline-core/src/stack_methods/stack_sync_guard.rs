@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::resolve_sync_clips_id;
 use crate::metadata::{resolve_sync_offset, set_sync_offset};
-use crate::{IdMetadataExt, Item, Seconds, Stack, TrackKind};
+use crate::{IdMetadataExt, Item, Seconds, Stack, Track, TrackKind};
 
 /// Two times this close are the same instant.
 const TIME_EPS: Seconds = 1e-6;
@@ -21,45 +21,51 @@ impl Stack {
     /// The sync clips ids whose clips don't start at the same times on every
     /// track they sit on.
     pub(crate) fn misaligned_sync_clips_ids(&self) -> HashSet<i64> {
-        let mut starts: HashMap<i64, HashMap<usize, Vec<Seconds>>> = HashMap::new();
-        for (track_index, track) in self.children.iter().enumerate() {
-            let mut start = 0.0;
-            for item in &track.items {
-                let duration = item.duration().max(0.0);
-                if let Item::Clip(clip) = item {
-                    if let Some(sync_clips_id) = resolve_sync_clips_id(&clip.metadata) {
-                        // A clip trimmed on its own (J/L cut) is in step
-                        // `offset` away from its column.
-                        let offset = resolve_sync_offset(&clip.metadata);
-                        starts
-                            .entry(sync_clips_id)
-                            .or_default()
-                            .entry(track_index)
-                            .or_default()
-                            .push(start - offset);
-                    }
-                }
-                start += duration;
-            }
-        }
-        let same = |a: &[Seconds], b: &[Seconds]| {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= TIME_EPS)
-        };
-        starts
-            .into_iter()
-            .filter_map(|(sync_clips_id, per_track)| {
-                let mut tracks = per_track.into_values().map(|mut v| {
-                    v.sort_by(|a, b| a.total_cmp(b));
-                    v
-                });
-                let first = tracks.next()?;
-                tracks
-                    .any(|other| !same(&first, &other))
-                    .then_some(sync_clips_id)
-            })
-            .collect()
+        misaligned_sync_tracks(&self.children)
     }
+}
 
+pub(crate) fn misaligned_sync_tracks(tracks: &[Track]) -> HashSet<i64> {
+    let mut starts: HashMap<i64, HashMap<usize, Vec<Seconds>>> = HashMap::new();
+    for (track_index, track) in tracks.iter().enumerate() {
+        let mut start = 0.0;
+        for item in &track.items {
+            let duration = item.duration().max(0.0);
+            if let Item::Clip(clip) = item {
+                if let Some(sync_clips_id) = resolve_sync_clips_id(&clip.metadata) {
+                    // A clip trimmed on its own (J/L cut) is in step
+                    // `offset` away from its column.
+                    let offset = resolve_sync_offset(&clip.metadata);
+                    starts
+                        .entry(sync_clips_id)
+                        .or_default()
+                        .entry(track_index)
+                        .or_default()
+                        .push(start - offset);
+                }
+            }
+            start += duration;
+        }
+    }
+    let same = |a: &[Seconds], b: &[Seconds]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= TIME_EPS)
+    };
+    starts
+        .into_iter()
+        .filter_map(|(sync_clips_id, per_track)| {
+            let mut tracks = per_track.into_values().map(|mut v| {
+                v.sort_by(|a, b| a.total_cmp(b));
+                v
+            });
+            let first = tracks.next()?;
+            tracks
+                .any(|other| !same(&first, &other))
+                .then_some(sync_clips_id)
+        })
+        .collect()
+}
+
+impl Stack {
     /// Run `edit`; when it leaves a sync column out of step across its tracks
     /// that was aligned before, put the stack back and return `refused`. Columns
     /// already out of step (an older project) don't block an edit.
@@ -68,21 +74,34 @@ impl Stack {
         refused: R,
         edit: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let before = self.misaligned_sync_clips_ids();
         let backup = self.clone();
-        let result = edit(self);
-        let after = self.misaligned_sync_clips_ids();
-        if after.is_subset(&before) {
-            return result;
-        }
-        let newly: HashSet<i64> = after.difference(&before).copied().collect();
-        if self.offset_head_trimmed_clips(&backup, &newly)
-            && self.misaligned_sync_clips_ids().is_subset(&before)
-        {
+        if let Some(result) = self.edit_staged_with_sync(&backup, edit) {
             return result;
         }
         *self = backup;
         refused
+    }
+
+    /// Validate sync on a disposable draft with an existing baseline.
+    /// The caller discards the draft when this returns `None`.
+    pub(crate) fn edit_staged_with_sync<R>(
+        &mut self,
+        baseline: &Self,
+        edit: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        let before = baseline.misaligned_sync_clips_ids();
+        let result = edit(self);
+        let after = self.misaligned_sync_clips_ids();
+        if after.is_subset(&before) {
+            return Some(result);
+        }
+        let newly: HashSet<i64> = after.difference(&before).copied().collect();
+        if self.offset_head_trimmed_clips(baseline, &newly)
+            && self.misaligned_sync_clips_ids().is_subset(&before)
+        {
+            return Some(result);
+        }
+        None
     }
 
     /// In columns `sync_clips_ids`, record as its Sync Offset the start move

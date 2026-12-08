@@ -123,27 +123,39 @@ impl Stack {
         trim_sync_partners: bool,
     ) -> bool {
         self.keeping_sync_columns(false, |stack| {
-            if !trim_sync_partners {
-                if let Some(modified) = stack.modify_synced_clip_alone(
-                    item_id,
-                    source_start_time,
-                    duration,
-                    clamp_to_media,
-                    resize_from_start,
-                    push_following,
-                ) {
-                    return modified;
-                }
-            }
-            stack.modify_item_unchecked(
+            stack.modify_item_staged(
                 item_id,
                 source_start_time,
                 duration,
                 clamp_to_media,
                 resize_from_start,
                 push_following,
+                trim_sync_partners,
             )
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn modify_item_staged(
+        &mut self,
+        item_id: &str,
+        source_start_time: Seconds,
+        duration: Seconds,
+        clamp_to_media: bool,
+        resize_from_start: bool,
+        push_following: bool,
+        trim_sync_partners: bool,
+    ) -> bool {
+        if !trim_sync_partners {
+            if let Some(modified) = self.modify_synced_clip_alone(
+                item_id, source_start_time, duration, clamp_to_media, resize_from_start, push_following,
+            ) {
+                return modified;
+            }
+        }
+        self.modify_item_unchecked(
+            item_id, source_start_time, duration, clamp_to_media, resize_from_start, push_following,
+        )
     }
 
     /// The split edit of [`Self::modify_item`]: trim the synced clip

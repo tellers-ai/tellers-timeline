@@ -25,6 +25,7 @@ mod stack_ripple;
 mod stack_snap;
 mod stack_split_edit_move;
 mod stack_sync_guard;
+pub(crate) use stack_sync_guard::misaligned_sync_tracks;
 mod stack_track;
 mod stack_transition_cuts;
 
@@ -68,6 +69,26 @@ struct SyncedMoveItem {
     track_kind: TrackKind,
     item: Item,
     is_selected: bool,
+}
+
+/// An already resolved landing position and the portion of a lifted clip
+/// to place there. The move still lifts the clip's full original source slot.
+#[derive(Clone, Copy)]
+pub(crate) struct MoveTrim {
+    pub(crate) start: Seconds,
+    pub(crate) from_offset: Seconds,
+    pub(crate) to_offset: Seconds,
+}
+
+fn move_item_for_placement(item: &Item, trim: Option<MoveTrim>) -> Option<Item> {
+    match trim {
+        Some(trim) => crate::track_methods::track_item_split::retain_item_range(
+            item.clone(),
+            trim.from_offset,
+            trim.to_offset,
+        ),
+        None => Some(item.clone()),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -490,8 +511,17 @@ impl Stack {
 
     fn delete_clips_at_indices(
         &mut self,
+        targets: Vec<(usize, usize)>,
+        replace_with_gap: bool,
+    ) -> Vec<(usize, Item)> {
+        self.delete_selected_items(targets, replace_with_gap, false)
+    }
+
+    fn delete_selected_items(
+        &mut self,
         mut targets: Vec<(usize, usize)>,
         replace_with_gap: bool,
+        keep_neighbor_ids: bool,
     ) -> Vec<(usize, Item)> {
         targets.sort_by(|a, b| b.cmp(a));
         targets.dedup();
@@ -516,9 +546,15 @@ impl Stack {
                 continue;
             }
             let start = track.start_time_of_item(ii);
-            let end = start + track.items[ii].duration().max(0.0);
-            let mut removed_items = track.delete_range(start, end, replace_with_gap);
-            let Some(removed_item) = removed_items.pop() else {
+            let removed_item = if keep_neighbor_ids {
+                // A guarded split assigned the surviving fragment its ID.
+                // Delete the selected item without inferring a shared identity.
+                track.delete_clip_at(ii, replace_with_gap)
+            } else {
+                let end = start + track.items[ii].duration().max(0.0);
+                track.delete_range(start, end, replace_with_gap).pop()
+            };
+            let Some(removed_item) = removed_item else {
                 continue;
             };
             if replace_with_gap {
@@ -581,11 +617,15 @@ impl Stack {
         Some(targets)
     }
 
-    fn delete_item_replace_with_gap(&mut self, item_id: &str) -> Vec<(usize, Item)> {
+    fn delete_item_replace_with_gap(
+        &mut self,
+        item_id: &str,
+        keep_neighbor_ids: bool,
+    ) -> Vec<(usize, Item)> {
         let Some(targets) = self.delete_item_group_targets(item_id) else {
             return Vec::new();
         };
-        let removed = self.delete_clips_at_indices(targets, true);
+        let removed = self.delete_selected_items(targets, true, keep_neighbor_ids);
         if !removed.is_empty() {
             self.sanitize();
         }
@@ -623,13 +663,17 @@ impl Stack {
         tracks
     }
 
-    fn delete_item_collapse(&mut self, item_id: &str) -> Vec<(usize, Item)> {
+    fn delete_item_collapse(&mut self, item_id: &str, keep_neighbor_ids: bool) -> Vec<(usize, Item)> {
         let Some((track_index, item_index, item)) = self.get_item(item_id) else {
             return Vec::new();
         };
 
         if matches!(item, Item::Gap(_)) {
-            let removed = self.delete_clips_at_indices(vec![(track_index, item_index)], false);
+            let removed = self.delete_selected_items(
+                vec![(track_index, item_index)],
+                false,
+                keep_neighbor_ids,
+            );
             if !removed.is_empty() {
                 self.sanitize();
             }
@@ -649,7 +693,7 @@ impl Stack {
         let tracks_to_mutate =
             self.collapse_mutation_tracks(&clips_to_delete, &sync_groups_behind);
 
-        let mut removed = self.delete_clips_at_indices(clips_to_delete, false);
+        let mut removed = self.delete_selected_items(clips_to_delete, false, keep_neighbor_ids);
         let mutated_tracks: HashSet<usize> = removed.iter().map(|(ti, _)| *ti).collect();
 
         let mut pending_range_tracks: Vec<_> = tracks_to_mutate
@@ -3002,6 +3046,7 @@ impl Stack {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn move_linked_items_at_time(
         &mut self,
         item_id: &str,
@@ -3010,16 +3055,25 @@ impl Stack {
         replace_with_gap: bool,
         insert_policy: InsertPolicy,
         overlap_policy: OverlapPolicy,
+        trim: Option<MoveTrim>,
     ) -> bool {
-        let item_to_move = match self.get_item(item_id) {
-            Some((_ti, _ii, item)) => item.clone(),
-            None => return false,
+        let Some((_, _, original)) = self.get_item(item_id) else {
+            return false;
+        };
+        let Some(item_to_move) = move_item_for_placement(original, trim) else {
+            return false;
         };
         let dest_track_index = match self.get_track_by_id(dest_track_id) {
             Some((index, _)) => index,
             None => return false,
         };
         let backup = self.clone();
+        let dest_time = trim.map_or(dest_time, |trim| trim.start);
+        let insert_policy = if trim.is_some() {
+            InsertPolicy::SplitAndInsert
+        } else {
+            insert_policy
+        };
         let primary_start_time = backup
             .stack_item_start_time(item_id)
             .unwrap_or(dest_time);
@@ -3057,7 +3111,7 @@ impl Stack {
                             .flatten()
                     })
             });
-        let linked_item_ids = backup.linked_item_ids_for_move(item_id, &item_to_move);
+        let linked_item_ids = backup.linked_item_ids_for_move(item_id, original);
         let mut ids_to_remove: Vec<String> = std::iter::once(item_id.to_string())
             .chain(linked_item_ids.into_iter())
             .collect();
@@ -3407,6 +3461,7 @@ impl Stack {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn move_synced_items_at_time_via_insert(
         &mut self,
         items_to_move: Vec<SyncedMoveItem>,
@@ -3415,6 +3470,7 @@ impl Stack {
         replace_with_gap: bool,
         insert_policy: InsertPolicy,
         overlap_policy: OverlapPolicy,
+        trim: Option<MoveTrim>,
     ) -> bool {
         let backup = self.clone();
         if dest_track_index >= self.children.len() {
@@ -3427,7 +3483,15 @@ impl Stack {
         let Some(item_id) = selected.item.get_id() else {
             return false;
         };
-        let primary_item = selected.item.clone();
+        let Some(primary_item) = move_item_for_placement(&selected.item, trim) else {
+            return false;
+        };
+        let dest_time = trim.map_or(dest_time, |trim| trim.start);
+        let insert_policy = if trim.is_some() {
+            InsertPolicy::SplitAndInsert
+        } else {
+            insert_policy
+        };
         let moved_end = dest_time + primary_item.duration().max(0.0);
         let column_has_video = items_to_move
             .iter()
@@ -3474,13 +3538,19 @@ impl Stack {
                     if synced_video.is_some() {
                         return false;
                     }
-                    synced_video = Some(item.item.clone());
+                    let Some(video) = move_item_for_placement(&item.item, trim) else {
+                        return false;
+                    };
+                    synced_video = Some(video);
                 }
                 TrackKind::Other => return false,
             }
         }
         for item in audio_partners {
-            synced_audio.push(item.item.clone());
+            let Some(audio) = move_item_for_placement(&item.item, trim) else {
+                return false;
+            };
+            synced_audio.push(audio);
             // A swap: the channel sitting on the destination takes the moved
             // channel's old track.
             preferred_audio_track_indices.push(if item.track_index == dest_track_index {
@@ -3514,7 +3584,7 @@ impl Stack {
                 backup.move_landing_is_free(
                     track_index,
                     dest_time,
-                    selected.item.duration(),
+                    primary_item.duration(),
                     &moving_ids,
                 )
             });
@@ -3538,7 +3608,7 @@ impl Stack {
                 })
                 .unwrap_or(dest_time)
         };
-        if dest_track_index == selected.track_index && (dest_time - move_previous_start).abs() <= EPS {
+        if trim.is_none() && dest_track_index == selected.track_index && (dest_time - move_previous_start).abs() <= EPS {
             // Snapped back onto its own slot: nothing moves.
             return true;
         }
@@ -3583,12 +3653,15 @@ impl Stack {
                 *self = backup;
                 return false;
             };
-            dest_time = spans.map_time(dest_track_index, original_dest_time);
+            dest_time = trim.map_or_else(
+                || spans.map_time(dest_track_index, original_dest_time),
+                |trim| trim.start,
+            );
             rippled = true;
             // Closing the hole may have pulled a clip under the drop: the
             // landing is judged again on the stack as it is now.
             let landing_is_free = column_tracks.iter().all(|&track_index| {
-                self.move_landing_is_free(track_index, dest_time, selected.item.duration(), &[])
+                self.move_landing_is_free(track_index, dest_time, primary_item.duration(), &[])
             });
             overlap_policy = Self::effective_move_overlap_policy(
                 requested_overlap_policy,
@@ -4280,7 +4353,7 @@ fn replace_track_range_with_item(
     track.sanitize_preserving_all_gap_track();
 }
 
-fn insertion_start_or_end_for_policy(
+pub(crate) fn insertion_start_or_end_for_policy(
     track: &Track,
     insert_time: Seconds,
     insert_policy: InsertPolicy,
@@ -4323,7 +4396,7 @@ fn resolve_sync_clips_id(metadata: &serde_json::Value) -> Option<i64> {
     Clip::resolve_otio_i64(metadata, "Link Group ID")
 }
 
-pub(super) fn set_resolve_sync_clips_id(metadata: &mut serde_json::Value, sync_clips_id: i64) {
+pub(crate) fn set_resolve_sync_clips_id(metadata: &mut serde_json::Value, sync_clips_id: i64) {
     if metadata.as_object().is_none() {
         *metadata = serde_json::Value::Object(serde_json::Map::new());
     }
