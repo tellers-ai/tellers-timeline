@@ -3132,6 +3132,7 @@ fn tellers_timeline(_py: Python, m: &Bound<PyModule>) -> PyResult<()> {
     m.add_class::<PyStack>()?;
     m.add_class::<PyTimeline>()?;
     m.add_class::<edit::PyTimelineEditor>()?;
+    m.add_function(wrap_pyfunction!(edit::py_check_timeline_change, m)?)?;
     m.add("TimelineEditError", _py.get_type::<edit::TimelineEditError>())?;
     m.add_function(wrap_pyfunction!(tellers_effect_specs, m)?)?;
     m.add_function(wrap_pyfunction!(validate_tellers_effect, m)?)?;

@@ -93,6 +93,8 @@ pub enum EditError {
     },
     #[error("edit revision exhausted")]
     RevisionExhausted,
+    #[error("timeline change blocked by {rules}", rules = blocked_rules(.violations))]
+    ChangePolicyViolation { violations: Vec<EditViolation> },
 }
 
 fn blocked_rules(violations: &[EditViolation]) -> String {
@@ -104,6 +106,29 @@ fn blocked_rules(violations: &[EditViolation]) -> String {
         }
     }
     names.join(", ")
+}
+
+/// Check a change made outside [`TimelineEditor`], such as a host's own patch
+/// engine, against `policy`. Every difference between `before` and `after`
+/// counts as a direct write, so this never splits or bounds a ripple: a
+/// ripple that moves protected material is reported as a violation. The
+/// policy's regions must resolve in `before`.
+pub fn check_change(
+    before: &Timeline,
+    after: &Timeline,
+    policy: &EditPolicy,
+) -> Result<(), EditError> {
+    policy.validate(before)?;
+    if policy.rules.is_empty() || before == after {
+        return Ok(());
+    }
+    let mut violations = Vec::new();
+    changes::check(before, after, policy, None, &[], &mut violations);
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(EditError::ChangePolicyViolation { violations })
+    }
 }
 
 /// Owns the editable timeline and its revisions. Keep this at the host's
@@ -459,7 +484,7 @@ fn stage_as_requested(
             command
         });
         let checked = resolved.as_ref().unwrap_or(command);
-        changes::check(before, &timeline, policy, checked, &splits, &mut violations);
+        changes::check(before, &timeline, policy, Some(checked), &splits, &mut violations);
         if policy.ripple_mode == RippleMode::SplitAtBoundary && !violations.is_empty() {
             if matches!(attempt, PlacementAttempt::Requested) {
                 if let Some(plan) = moves::prepare(before, &timeline, policy, command) {
@@ -492,7 +517,7 @@ fn stage_as_requested(
                     before,
                     &timeline,
                     policy,
-                    checked,
+                    Some(checked),
                     &boundary_splits,
                     &mut bounded_violations,
                 );

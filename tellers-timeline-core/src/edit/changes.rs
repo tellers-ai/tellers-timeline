@@ -232,7 +232,8 @@ fn composite_properties_equal(a: &crate::CompositeStack, b: &crate::CompositeSta
 
 struct Check<'a> {
     policy: &'a EditPolicy,
-    command: &'a EditCommand,
+    /// None for a change made outside the editor: every write is direct.
+    command: Option<&'a EditCommand>,
     splits: &'a [EditSplit],
     violations: &'a mut Vec<EditViolation>,
 }
@@ -241,7 +242,7 @@ pub(super) fn check(
     before: &Timeline,
     after: &Timeline,
     policy: &EditPolicy,
-    command: &EditCommand,
+    command: Option<&EditCommand>,
     splits: &[EditSplit],
     violations: &mut Vec<EditViolation>,
 ) {
@@ -303,19 +304,22 @@ impl Check<'_> {
         after: Option<Placed<'_>>,
         path: &[Ancestor<'_>],
     ) -> EditCause {
-        if path.len() < self.command.composition_path.len() {
+        let Some(command) = self.command else {
+            return EditCause::Direct;
+        };
+        if path.len() < command.composition_path.len() {
             return EditCause::ParentResize;
         }
         if before
             .into_iter()
             .chain(after)
-            .any(|p| item_id(p.item) == self.command.action.target() && item_id(p.item).is_some())
+            .any(|p| item_id(p.item) == command.action.target() && item_id(p.item).is_some())
         {
             return EditCause::Direct;
         }
-        if self.command.action.may_ripple() {
+        if command.action.may_ripple() {
             EditCause::Ripple
-        } else if self.command.action.target().is_some() {
+        } else if command.action.target().is_some() {
             EditCause::Linked
         } else {
             EditCause::Direct
@@ -504,16 +508,16 @@ impl Check<'_> {
         new: &Track,
         path: &[Ancestor<'_>],
     ) {
-        if !self.command.action.may_ripple() {
+        let Some(command) = self.command.filter(|command| command.action.may_ripple()) else {
             return;
-        }
+        };
         let Some(id) = track_id(old) else { return };
         let composition_path = path
             .iter()
             .map(|layer| layer.composite_id.to_owned())
             .collect::<Vec<_>>();
         let Some(start) =
-            super::ripple::edit_anchor(self.command, &composition_path, before, after, id)
+            super::ripple::edit_anchor(command, &composition_path, before, after, id)
         else {
             return;
         };
@@ -533,7 +537,7 @@ impl Check<'_> {
             let Some(id) = item_id(placed.item) else {
                 continue;
             };
-            if Some(id) == self.command.action.target() {
+            if Some(id) == command.action.target() {
                 continue;
             }
             if let Some(moved) = downstream.get(id) {

@@ -6,7 +6,9 @@ use pyo3::{
     prelude::*,
 };
 use serde::{de::DeserializeOwned, Serialize};
-use tellers_timeline_core::{EditCommand, EditError, EditPolicy, EditRevision, TimelineEditor};
+use tellers_timeline_core::{
+    check_change, EditCommand, EditError, EditPolicy, EditRevision, TimelineEditor,
+};
 
 use super::{json_from_python, json_to_python, PyTimeline};
 
@@ -88,6 +90,23 @@ impl PyTimelineEditor {
     }
 }
 
+/// Check a change made outside `TimelineEditor` (`before` to `after`) against
+/// `policy`: raises `TimelineEditError` with code `change_policy_violation`
+/// and the broken rules in `violations`, or `invalid_policy` when a rule does
+/// not resolve in `before`.
+#[pyfunction(name = "check_timeline_change")]
+pub(super) fn py_check_timeline_change(
+    py: Python<'_>,
+    before: PyRef<'_, PyTimeline>,
+    after: PyRef<'_, PyTimeline>,
+    policy: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let policy = decode::<EditPolicy>(policy)?;
+    let (before, after) = (&before.inner, &after.inner);
+    py.detach(|| check_change(before, after, &policy))
+        .map_err(|error| edit_error(py, error))
+}
+
 impl PyTimelineEditor {
     fn lock(&self) -> PyResult<MutexGuard<'_, TimelineEditor>> {
         self.inner
@@ -116,7 +135,10 @@ fn edit_error(py: Python<'_>, error: EditError) -> PyErr {
         let value = exception.value(py);
         value.setattr("details", data.bind(py))?;
         value.setattr("code", data.bind(py).get_item("code")?)?;
-        if matches!(error, EditError::EditPolicyViolation { .. }) {
+        if matches!(
+            error,
+            EditError::EditPolicyViolation { .. } | EditError::ChangePolicyViolation { .. }
+        ) {
             value.setattr("violations", data.bind(py).get_item("violations")?)?;
         } else {
             value.setattr("violations", pyo3::types::PyList::empty(py))?;
