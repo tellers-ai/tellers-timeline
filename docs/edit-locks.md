@@ -70,6 +70,16 @@ effects, transitions, sync, and source mapping before accepting an edit.
 Track-wide and group-wide edits still require permission for every change
 they make. Rejections report the applicable rules and protected ranges.
 
+## Checking a change made elsewhere
+
+A host with its own patch engine can check the finished result instead:
+`check_change(before, after, policy)` in Rust, `check_timeline_change` in
+Python. Every difference counts as a direct write, so nothing is split or
+bounded: a ripple that moves protected material fails with
+`change_policy_violation` and the broken rules. Rules must resolve in
+`before`, or the check fails with `invalid_policy`. Rules combine the same
+way as in the editor, so a host may also check each rule on its own.
+
 ## Debugger
 
 The [visual test UI](../DEVELOPMENT.md#visual-test-ui) exposes rules and modes

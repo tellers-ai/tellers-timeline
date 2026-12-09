@@ -74,6 +74,12 @@ class TimelineEditError(ValueError):
     details: dict[str, Any]
     violations: list[EditViolation]
 
+def check_timeline_change(before: Timeline, after: Timeline, policy: EditPolicy) -> None:
+    """Check a change made outside `TimelineEditor` against `policy`. Raises
+    `TimelineEditError` with code `change_policy_violation` (the broken rules in
+    `violations`) or `invalid_policy` when a rule does not resolve in `before`."""
+    ...
+
 class TimelineEditor:
     def __init__(self, timeline: Timeline, timeline_revision: int = 0, policy_revision: int = 0) -> None: ...
     @property

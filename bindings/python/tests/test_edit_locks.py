@@ -3,7 +3,16 @@ from threading import Barrier
 
 import pytest
 
-from tellers_timeline import Clip, MediaReference, Stack, Timeline, TimelineEditError, TimelineEditor, Track
+from tellers_timeline import (
+    Clip,
+    MediaReference,
+    Stack,
+    Timeline,
+    TimelineEditError,
+    TimelineEditor,
+    Track,
+    check_timeline_change,
+)
 
 
 def test_guarded_editor_reports_named_ripple_and_commits_the_bounded_batch():
@@ -156,3 +165,30 @@ def test_clip_edits_automatically_split_at_the_lock_boundary(op):
         assert timeline.get_stack().get_item(split["left_id"]) is None
     else:
         assert len(timeline.get_item_tellers_effects(split["left_id"])) == 1
+
+
+def _locked_track_timeline() -> Timeline:
+    stack = Stack([Track(kind="video", id="video")])
+    for start, name in [(0, "free"), (5, "locked")]:
+        clip = Clip(5, {"DEFAULT_MEDIA": MediaReference("file:///sample.mov")}, id=name)
+        stack.insert_item_at_time_by_id("video", start, clip, "override", "split_and_insert")
+    return Timeline(stack)
+
+
+def test_check_timeline_change_reports_the_broken_lock():
+    policy = {"rules": [{"id": "lock-1", "name": "Ana's lock", "kind": "deny", "regions": [{"item_ids": ["locked"]}]}]}
+    before = _locked_track_timeline()
+    check_timeline_change(before, before, policy)
+
+    rippled = Timeline.parse_json(before.to_json())
+    stack = rippled.get_stack()
+    stack.delete_item("free", False)
+    rippled.set_stack(stack)
+    with pytest.raises(TimelineEditError, match="Ana's lock") as caught:
+        check_timeline_change(before, rippled, policy)
+    assert caught.value.code == "change_policy_violation"
+    assert caught.value.violations and all(v["rule_id"] == "lock-1" for v in caught.value.violations)
+
+    with pytest.raises(TimelineEditError) as stale:
+        check_timeline_change(before, before, {"rules": [{"id": "gone", "kind": "deny", "regions": [{"item_ids": ["missing"]}]}]})
+    assert stale.value.code == "invalid_policy"
