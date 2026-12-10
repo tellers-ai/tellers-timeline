@@ -1,150 +1,146 @@
-<div align="center">
+# Tellers Timeline
 
-# tellers-timeline
+An open-source video timeline editing library for **Python and Rust**, built around **OpenTimelineIO (OTIO)**. Assemble a rough cut from timestamps, split linked picture and sound in one call, and hand the editable `.otio` file to the next tool. The timeline holds your cuts and media references. Your application handles playback and rendering.
 
-**The timeline engine for tools that make the cut.**
+[![Python package on PyPI](https://img.shields.io/pypi/v/tellers-timeline?label=PyPI&color=376c5d)](https://pypi.org/project/tellers-timeline/) [![Rust crate on crates.io](https://img.shields.io/crates/v/tellers-timeline-core?label=crates.io&color=915737)](https://crates.io/crates/tellers-timeline-core) [![CI status](https://github.com/tellers-ai/tellers-timeline/actions/workflows/ci.yml/badge.svg)](https://github.com/tellers-ai/tellers-timeline/actions/workflows/ci.yml)
 
-[![PyPI](https://img.shields.io/pypi/v/tellers-timeline?logo=pypi&logoColor=white)](https://pypi.org/project/tellers-timeline/)
-[![crates.io](https://img.shields.io/crates/v/tellers-timeline-core?logo=rust&logoColor=white)](https://crates.io/crates/tellers-timeline-core)
-[![Rust docs](https://docs.rs/tellers-timeline-core/badge.svg)](https://docs.rs/tellers-timeline-core)
-[![CI](https://github.com/tellers-ai/tellers-timeline/actions/workflows/ci.yml/badge.svg)](https://github.com/tellers-ai/tellers-timeline/actions/workflows/ci.yml)
+[Python quickstart](#make-your-first-edit) · [Rust example](#read-a-timeline-in-rust) · [Insertion policies](#clip-insertion-policies) · [Visual debugger](#try-the-visual-debugger) · [Format reference](docs/otio-reference.md)
 
-Read timelines. Make edits. Keep everything in sync.
-
-[Install](#install) · [Try it](#make-your-first-edit) · [Features](#what-works-today) · [Standardization](#building-a-shared-language-for-editing) · [Contribute](CONTRIBUTING.md)
-
-</div>
-
-`tellers-timeline` is an open-source timeline engine, written in Rust and available
-in Python, built around [OpenTimelineIO](https://opentimelineio.readthedocs.io/).
-Use it to build editors, automate cuts, and exchange timelines between tools.
-
-Our ambition is **full OTIO coverage**, with an editing API that handles the work
-around the format: insert and overlap policies, linked audio and video, stable
-identity, media bounds, and document cleanup. We're also developing shared
-conventions for effects and IDs so more of an edit can travel between applications.
+![An eight-second interview and its microphone track split together at three seconds, leaving two linked pairs.](docs/assets/linked-cut.gif)
 
 ## Install
 
-**Python** — prebuilt wheels for Linux x86-64, macOS Intel and Apple Silicon, and Windows x86-64:
+**Python 3.8+**
 
 ```sh
-pip install tellers-timeline
+python -m pip install tellers-timeline
 ```
 
-**Rust** — add the library to your application:
+**Rust** · Run this inside a Cargo project.
 
 ```sh
 cargo add tellers-timeline-core
 ```
 
-Python imports `tellers_timeline`; Rust imports `tellers_timeline_core`.
-Building the Python package from source requires Rust and Cargo.
-
 ## Make your first edit
 
-Create a video track, insert a clip at two seconds, and serialize the timeline:
+Save this as `first_edit.py` and run `python first_edit.py` to cut an eight-second interview at the three-second mark. You can try it without footage. The `.mov` and `.wav` paths are references that a player would open later.
 
 ```python
+from pathlib import Path
+
 from tellers_timeline import Clip, MediaReference, Stack, Timeline, Track
 
-stack = Stack([Track(kind="video", id="main-video")])
-clip = Clip(
-    5.0,
-    {"DEFAULT_MEDIA": MediaReference("file:///media/shot.mov")},
-    id="opening-shot",
-)
 
-stack.insert_item_at_time_by_id(
-    "main-video",
-    2.0,
-    clip,
-    "override",          # Replace material overlapping the new clip.
-    "split_and_insert",  # Split a gap when inserting inside one.
-)
+def source(filename, clip_id):
+    media = MediaReference(f"file:///media/{filename}")
+    return Clip(8.0, {"DEFAULT_MEDIA": media}, id=clip_id)
 
-timeline = Timeline(stack)
-timeline.sanitize()
-assert not timeline.validate()
-print(timeline.to_json())
+
+stack = Stack([Track(kind="video", id="V1")])
+camera = source("interview.mov", "camera")
+mic = source("interview.wav", "mic")
+stack.insert_item_at_index("V1", 0, camera, "push", linked_audio_clips=[mic])
+stack.split_item_at_time("camera", 3.0)
+
+Path("interview.otio").write_text(Timeline(stack).to_json(), encoding="utf-8")
 ```
 
-Editing APIs take time in seconds; OTIO serialization carries `RationalTime`
-values and rates. Load an existing document with `Timeline.parse_json(text)`.
+Open `interview.otio` in a text editor. Each track now contains a three-second clip followed by a five-second clip. The two halves of the interview still point to the same source files. To reopen the edit in Python, pass the file contents to `Timeline.parse_json()`.
 
-In Rust, work directly with the core types and shared effect conventions:
+## Read a timeline in Rust
+
+To inspect the edit from Rust, create a small project next to `interview.otio`.
+
+```sh
+cargo new inspect-cut
+cd inspect-cut
+cargo add tellers-timeline-core serde_json
+```
+
+Put this in `src/main.rs`. It reads each track and prints its length.
 
 ```rust
-use tellers_timeline_core::{TellersEffect, Timeline, Track, TrackKind};
+use std::{env, error::Error, fs};
+use tellers_timeline_core::Timeline;
 
-let mut timeline = Timeline::default();
-timeline.add_track(Track::new(TrackKind::Video, Some("main-video".into())));
-timeline.push_tellers_effect(
-    TellersEffect::new("ColorLut")
-        .with_name("Film look")
-        .with_parameter("asset_id", "film-look"),
-);
-timeline.sanitize();
+fn main() -> Result<(), Box<dyn Error>> {
+    let path = env::args().nth(1).ok_or("Pass a .otio file")?;
+    let timeline: Timeline = serde_json::from_str(&fs::read_to_string(path)?)?;
 
-println!("{}", timeline.to_json().unwrap());
+    for track in &timeline.tracks.children {
+        println!(
+            "{:?}: {} items, {:.1}s",
+            track.kind,
+            track.items.len(),
+            track.total_duration()
+        );
+    }
+    Ok(())
+}
+```
+
+```console
+$ cargo run --quiet -- ../interview.otio
+Audio: 2 items, 8.0s
+Video: 2 items, 8.0s
 ```
 
 ## What works today
 
-Full coverage is the goal. This table tracks the current implementation and the
-remaining work; it is not a claim of complete OTIO conformance.
+The examples above use the published packages. The table covers the current `main` branch.
 
-| Area | Status | Available today / remaining work |
+| Editing task | What the engine does |
+| --- | --- |
+| Assemble a rough cut | Insert, move, trim, split, or delete clips. Push later material to make room, or overwrite just the overlapping range. |
+| Keep dialogue in sync | Link a camera clip to one or more audio tracks. Splits and trims propagate to its sync partners. |
+| Describe a finished edit | Store markers, transitions, nested compositions, text, transforms, and color grading as timeline data. |
+| Clean up an import | `sanitize()` repairs missing or duplicate track and item IDs, merges adjacent gaps, and clamps clips to available media. |
+| Protect approved material | `TimelineEditor` checks a batch of edits against named clip, track, or time-range locks before committing it. |
+
+### Clip insertion policies
+
+Drop two seconds of B-roll at **5 s**, inside an interview that runs from 2 to 6 s. The placement policy decides where the B-roll starts. The overlap policy decides what happens to the footage already there.
+
+![A two-second B-roll clip lands at 2, 6, or 5 seconds depending on the placement policy. Each placement shows push extending the track to 10 seconds and override replacing footage within the original 8 seconds.](docs/assets/insertion-policies.gif)
+
+| Placement policy | Where the B-roll starts | In this edit |
 | --- | --- | --- |
-| Timeline structure | 🟡 Partial | Timelines, stacks of audio/video/other tracks, clips, gaps, and enabled state on tracks and items. The root stack's `enabled` is dropped on load; `metadata.tellers_aspect_ratio` is kept as plain metadata, with no typed API. |
-| Time and ranges | 🟡 Partial | `RationalTime`, `TimeRange`, rate conversion, and editing in seconds. Broader OTIO time APIs remain. |
-| Media references | 🟡 Partial | External and generator references, multiple references per clip, and available ranges. Missing references load as empty external references and are written back as `ExternalReference.1`; image sequences remain. |
-| Metadata and serialization | ✅ Supported | Arbitrary JSON metadata, OTIO JSON reading/writing, configurable numeric precision, and JSON Schema generation. |
-| Markers | ✅ Supported | Point/range markers, names, comments, colors, IDs, and source-to-timeline time conversion. |
-| Effect data | 🟡 Partial | Effect lists on clips, tracks, and stacks; typed tellers effects (`tellers.ai.<Effect>`: filters, transforms, masks, audio, text animations); Resolve parameter parsing; transform and crop helpers; `target_url` resolution from an effect's `asset_id`. Clip groups (`metadata["tellers.ai"].groups` and each member's `group_id`) are typed: read, created, edited and evaluated. Portable effect schemas remain a standardization target. |
-| Insert and overlap policies | ✅ Supported | Push or override overlaps; insert before, after, nearest boundary, or split a gap to insert. |
-| Timeline editing | ✅ Supported | Move, replace, split, resize, delete, reorder tracks, find snap targets, and copy/paste clips (with their sync partners, under new ids and groups, without overwriting). |
-| Edit locks | ✅ Supported | Named track, time, clip, and composite rules with revision checks and bounded ripple through the Rust and Python `TimelineEditor`. [Edit locks](docs/edit-locks.md). |
-| Images timelines | ✅ Supported | `tellers.ai.edit_mode` (`video` / `images`) and the compounds and pages the player draws (`Timeline::compounds` / `Timeline::pages`, like its `getCompounds()` / `getPages()`); a page lasts its compound's duration. An images timeline has no sound: switching to images and every `sanitize()` drop its audio tracks, inside compounds too (`Timeline::accepts_audio` / `Timeline::remove_audio`). |
-| Audio/video sync and groups | ✅ Supported | Linked editing, sync partner placement, associated tracks, group discovery, and optional track normalization. |
-| Sanitization | ✅ Supported | Clamp clips to available media, repair missing/duplicate track and item IDs, merge gaps, remove zero-length items/trailing gaps, and clean dangling sync links. |
-| Validation | 🟡 Partial | Negative item-duration checks. Comprehensive structural and schema validation remains. |
-| Rich text and styling | 🟡 Partial | Typed Text and Shape generator clips, timeline font declarations, and LUT asset/URL helpers. Resolve rich-text generators are read (`get_rich_text`) but no longer created or edited: new text is a Text clip. |
-| Nested compositions | 🟡 Partial | Composite clips (a `Stack.1` on a track) load, round-trip, and move, split, resize, and delete like clips; their effects are editable. Their items take the player's item edits (`Timeline::edit_composite_item`: box, crop, Transforms with 3D tilt, filters, Text and Shape patches). Deeper editing inside nested tracks remains. |
-| Transitions and time effects | 🟡 Partial | `Transition.1` items load, round-trip, and are edited (typed kind, direction, colour, offsets, and audio fade curve: `tellers.ai.audio-constant-power` / `tellers.ai.audio-constant-gain`). `TimeWarp`, `LinearTimeWarp.1`, and `FreezeFrame.1` are kept as effect data; speed-aware editing remains. |
-| Full OTIO schema coverage | ⬜ Missing | Remaining object types, schema-version handling, and comprehensive interoperability fixtures. |
-| Format adapters | ⬜ Missing | Native AAF, EDL, FCPXML, and other format adapters. Use the OTIO ecosystem to convert to/from `.otio`. |
-| Language bindings | 🟡 Partial | Rust and typed Python APIs today; additional bindings are future work. |
+| `insert_before` | Start of the interview | 2 s |
+| `insert_after` | End of the interview | 6 s |
+| `insert_before_or_after` | Nearest edge, with ties going to the start | 6 s |
+| `split_and_insert` | At the drop point, splitting the clip or gap there | 5 s |
 
-The library manipulates edit data. Media playback, effect rendering, and export
-encoding belong to the application using it.
+With `split_and_insert`, **`push`** moves the interview’s last second and the outro two seconds later. **`override`** replaces the interview’s last second and the outro’s first second. Pass both choices to `Stack.insert_item_at_time_by_id()` using `overlap_policy` and `insert_policy`. [Placement and overlap guide](DEVELOPMENT.md#placement-and-overlaps)
 
-## Building a shared language for editing
+### Protect an approved ending
 
-OTIO is the foundation. Alongside broader format support, we want applications to
-agree on **what an effect means**, **which object an edit addresses**, and **how
-related clips stay together**. These are project conventions and proposals for
-wider interoperability; they are not ratified OTIO standards.
+Suppose the end card is approved to start at **6 seconds**. Deleting a two-second slate would normally pull everything earlier. With an edit lock starting at 6 seconds, the default `reject` mode blocks that change. In `split_at_boundary` mode the interview moves earlier, a two-second gap opens before the end card, and the card still lands on cue.
 
-| Convention | Implemented today | Standardization direction |
-| --- | --- | --- |
-| Object identity | `metadata["tellers.ai"]["timeline_id"]`; IDs on tracks, items, and markers; missing/duplicate track and item IDs repaired during sanitization. | Stable identity and clear rules for moves, copies, splits, and imports across tools. IDs are strings, not a UUID requirement. |
-| Effect identity and parameters | LUTs use `Effect.1` with `effect_name: "tellers.ai.ColorLut"` and parameters under `metadata["tellers.ai"]["parameters"]`. | A documented, versioned vocabulary for portable effects, parameter units, defaults, and evaluation order. |
-| Transform and crop | Read/write helpers currently use Resolve representations (volume is the `tellers.ai.Volume` effect). | Shared effect schemas and mappings between application-specific encodings. |
-| Color grading assets | Ordered LUTs on clips, video tracks, and the stack; persistent `parameters.asset_id`, resolvable `parameters.target_url` (named like a media reference's). | Predictable grading stages and a common distinction between asset identity and temporary delivery URLs. |
-| Sync and edit groups | Sync links use `Resolve_OTIO["Link Group ID"]`; edit groups use `tellers.ai["Tellers Group ID"]`. Associated tracks are computed. | Portable sync/group semantics without persisting redundant track associations. |
-| Text and fonts | `tellers.ai.availableFonts` (fonts linked by URL or uploaded as an asset, with `target_url` resolution); rich-text generator helpers. | Portable typography and text generator conventions. |
-| Provenance | `tellers.ai.created_by` on markers and automatically created tracks. | Documented creator/provenance semantics, with room to separate user identity from automatic creation. |
+![A ripple delete is first rejected, then allowed up to a lock. The interview moves to zero, a gap fills seconds four to six, and the end card stays at six seconds.](docs/assets/protected-ending.gif)
 
-Bring real timelines, editor integrations, and competing representations. The
-standardization work should be shaped by interoperability tests and adoption.
+Build from `main` to try the guarded editor. [Source setup](DEVELOPMENT.md#local-setup) · [Edit policies and Python example](docs/edit-locks.md)
 
-## Explore and build
+## Try the visual debugger
 
-- **[Reading a timeline file](docs/reading-otio.md)** — the tree, time, layers, media, effects and `tellers.ai` metadata, with a worked example.
-- **[Format reference](docs/otio-reference.md)** — every object, field and tellers effect (generated from the code).
-- **[Developer guide](DEVELOPMENT.md)** — architecture, local setup, editing semantics, visual test UI, and releases.
-- **[Contributing](CONTRIBUTING.md)** — bug reports, feature proposals, compatibility fixtures, and pull requests.
-- **[Rust API](https://docs.rs/tellers-timeline-core)** · **[Python type signatures](bindings/python/python/tellers_timeline/__init__.pyi)** · **[Example timelines](spec/examples)** · **[JSON Schema](spec/otio.schema.json)**
+With Python 3 and a Rust toolchain installed, launch the sample timeline from a Bash shell.
 
-Built by [Tellers](https://tellers.ai) for timelines that can move between tools.
+```sh
+git clone https://github.com/tellers-ai/tellers-timeline.git
+cd tellers-timeline
+tools/timeline-ui/run.sh --sample
+```
+
+Split a clip, then open the **Result** tab for the API call or the **JSON** tab for the serialized timeline. [Open the local debugger](http://127.0.0.1:8765/) · [Debugger guide](DEVELOPMENT.md#visual-test-ui)
+
+## OTIO compatibility
+
+Editing calls use seconds. In an `.otio` document, `RationalTime` stores a value and a rate, so 72 frames at 24 fps is 3 seconds. Clips use a source range to choose which part of the media plays. Their order on the track, including any gaps, determines when they play. [Worked example](docs/reading-otio.md#a-worked-example)
+
+The library supports a subset of OTIO. Unknown object types and fields outside metadata can be lost on a round trip. AAF, EDL, and FCPXML workflows need a compatible external OTIO adapter. [Format reference](docs/otio-reference.md) · [Example documents](spec/examples) · [JSON Schema](spec/otio.schema.json)
+
+### Building a shared language for editing
+
+Tellers stores stable IDs and effect parameters in the `tellers.ai` namespace. If your editor represents an effect or a group of clips differently, a small timeline that shows what needs to survive the exchange makes a good interoperability fixture. [Contributing](CONTRIBUTING.md)
+
+[Rust API](https://docs.rs/tellers-timeline-core) · [Python API signatures](bindings/python/python/tellers_timeline/__init__.pyi) · [Tellers](https://tellers.ai)

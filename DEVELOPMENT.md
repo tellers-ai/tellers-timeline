@@ -87,15 +87,14 @@ Use track IDs when an operation can create or reorder tracks.
 | --- | --- |
 | `OverlapPolicy::Override` / `"override"` | Replace overlapping material, trimming or splitting existing items as needed. |
 | `OverlapPolicy::Push` / `"push"` | Push material to make room. |
-| `InsertPolicy::SplitAndInsert` / `"split_and_insert"` | Split a gap around the insertion; inside a clip, fall back to the nearest boundary. |
+| `InsertPolicy::SplitAndInsert` / `"split_and_insert"` | Insert at the requested time, splitting a clip or gap there when the time falls inside it. |
 | `InsertPolicy::InsertBefore` / `"insert_before"` | Align insertion to the containing item's start. |
 | `InsertPolicy::InsertAfter` / `"insert_after"` | Align insertion to the containing item's end. |
-| `InsertPolicy::InsertBeforeOrAfter` / `"insert_before_or_after"` | Choose the nearest boundary. |
+| `InsertPolicy::InsertBeforeOrAfter` / `"insert_before_or_after"` | Choose the nearest boundary. A drop halfway through an item selects its start. |
 
-A split policy does not promise to split an arbitrary clip at the requested time.
-Use the explicit split API when that is the intended edit. Track-level helpers
-report deleted/split clips; stack-level operations propagate relevant changes to
-sync partners.
+To make a cut by itself, use `split_item_at_time`. Track-level helpers report
+deleted and split clips. Stack-level operations propagate relevant changes to
+sync partners. [Animated insertion examples](README.md#clip-insertion-policies)
 
 ### Sanitization
 
