@@ -10,14 +10,13 @@ pub enum OverlapPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InsertPolicy {
-    /// If inserting inside a gap, split the gap into left-gap/item/right-gap.
-    /// If inside a non-gap item, falls back to BeforeOrAfter.
+    /// Insert at the requested time, splitting the containing clip or gap there.
     SplitAndInsert,
     /// If inserting inside an item, adjust start to the item's start.
     InsertBefore,
     /// If inserting inside an item, adjust start to the item's end.
     InsertAfter,
-    /// If inserting inside an item, choose the closer boundary (start or end).
+    /// If inserting inside an item, choose the closer boundary. Ties use the start.
     InsertBeforeOrAfter,
 }
 

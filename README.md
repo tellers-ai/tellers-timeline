@@ -4,7 +4,7 @@ An open-source video timeline editing library for **Python and Rust**, built aro
 
 [![Python package on PyPI](https://img.shields.io/pypi/v/tellers-timeline?label=PyPI&color=376c5d)](https://pypi.org/project/tellers-timeline/) [![Rust crate on crates.io](https://img.shields.io/crates/v/tellers-timeline-core?label=crates.io&color=915737)](https://crates.io/crates/tellers-timeline-core) [![CI status](https://github.com/tellers-ai/tellers-timeline/actions/workflows/ci.yml/badge.svg)](https://github.com/tellers-ai/tellers-timeline/actions/workflows/ci.yml)
 
-[Python quickstart](#make-your-first-edit) · [Rust example](#read-a-timeline-in-rust) · [Visual debugger](#try-the-visual-debugger) · [Format reference](docs/otio-reference.md)
+[Python quickstart](#make-your-first-edit) · [Rust example](#read-a-timeline-in-rust) · [Insertion policies](#clip-insertion-policies) · [Visual debugger](#try-the-visual-debugger) · [Format reference](docs/otio-reference.md)
 
 ![An eight-second interview and its microphone track split together at three seconds, leaving two linked pairs.](docs/assets/linked-cut.gif)
 
@@ -97,6 +97,21 @@ The examples above use the published packages. The table covers the current `mai
 | Describe a finished edit | Store markers, transitions, nested compositions, text, transforms, and color grading as timeline data. |
 | Clean up an import | `sanitize()` repairs missing or duplicate track and item IDs, merges adjacent gaps, and clamps clips to available media. |
 | Protect approved material | `TimelineEditor` checks a batch of edits against named clip, track, or time-range locks before committing it. |
+
+### Clip insertion policies
+
+Drop two seconds of B-roll at **5 s**, inside an interview that runs from 2 to 6 s. The placement policy decides where the B-roll starts. The overlap policy decides what happens to the footage already there.
+
+![A two-second B-roll clip lands at 2, 6, or 5 seconds depending on the placement policy. Each placement shows push extending the track to 10 seconds and override replacing footage within the original 8 seconds.](docs/assets/insertion-policies.gif)
+
+| Placement policy | Where the B-roll starts | In this edit |
+| --- | --- | --- |
+| `insert_before` | Start of the interview | 2 s |
+| `insert_after` | End of the interview | 6 s |
+| `insert_before_or_after` | Nearest edge, with ties going to the start | 6 s |
+| `split_and_insert` | At the drop point, splitting the clip or gap there | 5 s |
+
+With `split_and_insert`, **`push`** moves the interview’s last second and the outro two seconds later. **`override`** replaces the interview’s last second and the outro’s first second. Pass both choices to `Stack.insert_item_at_time_by_id()` using `overlap_policy` and `insert_policy`. [Placement and overlap guide](DEVELOPMENT.md#placement-and-overlaps)
 
 ### Protect an approved ending
 
