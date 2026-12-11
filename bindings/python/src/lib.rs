@@ -5,7 +5,7 @@ use pyo3::types::{PyAny, PyDict};
 use tellers_timeline_core::to_json_with_precision;
 use tellers_timeline_core::track_methods::track_item_insert::{InsertPolicy, OverlapPolicy};
 use tellers_timeline_core::{
-    validate_timeline, Animatable, Clip, GeneratorError, ShapeParameters, TellersEffect, TextParameters, Marker, MarkerInfo, MarkerOwnerKind, MarkerUpdate, Effect, EffectMetadata, FontFace, FontSource, Gap, InsertItemAtTimeResult, Item, MediaReference, MediaReferenceCrop, MediaReferencePosition, RationalTime, Stack, TimeRange, Timeline, TimelineClipboard, TrackGroup, CompositeStack, Track, TrackKind, Transition, TransitionDirection, AudioTransitionKind,
+    validate_timeline, Animatable, Clip, GeneratorError, Model3dParameters, ShapeParameters, TellersEffect, TextParameters, Marker, MarkerInfo, MarkerOwnerKind, MarkerUpdate, Effect, EffectMetadata, FontFace, FontSource, Gap, InsertItemAtTimeResult, Item, MediaReference, MediaReferenceCrop, MediaReferencePosition, RationalTime, Stack, TimeRange, Timeline, TimelineClipboard, TrackGroup, CompositeStack, Track, TrackKind, Transition, TransitionDirection, AudioTransitionKind,
 };
 use tellers_timeline_core::{IdMetadataExt, MetadataExt};
 
@@ -121,6 +121,9 @@ impl PyMediaReference {
     fn is_shape_generator(&self) -> bool {
         self.inner.is_shape_generator()
     }
+    fn is_model3d_generator(&self) -> bool {
+        self.inner.is_model3d_generator()
+    }
     /// A `generator_kind: "Text"` reference from a parameters dict
     /// (`text` or `words`, `maxWidth`, `wrap`, `style`).
     #[staticmethod]
@@ -155,6 +158,25 @@ impl PyMediaReference {
     fn set_shape_parameters(&mut self, parameters: &Bound<PyAny>) -> PyResult<()> {
         let parameters: ShapeParameters = generator_parameters_from_python(parameters)?;
         self.inner.set_shape_parameters(&parameters).map_err(generator_error)
+    }
+    /// A `generator_kind: "Model3D"` reference from a parameters dict
+    /// (`asset_id`, `url` or `primitive`, and the object, camera and
+    /// animation parameters).
+    #[staticmethod]
+    #[pyo3(signature = (parameters, name=None))]
+    fn create_model3d_reference(parameters: &Bound<PyAny>, name: Option<String>) -> PyResult<Self> {
+        let parameters: Model3dParameters = generator_parameters_from_python(parameters)?;
+        let inner = MediaReference::new_model3d(&parameters, name.or_else(|| Some("3D model".to_string())))
+            .map_err(generator_error)?;
+        Ok(Self { inner })
+    }
+    fn get_model3d_parameters(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let parameters = self.inner.model3d_parameters().map_err(generator_error)?;
+        generator_parameters_to_python(py, &parameters)
+    }
+    fn set_model3d_parameters(&mut self, parameters: &Bound<PyAny>) -> PyResult<()> {
+        let parameters: Model3dParameters = generator_parameters_from_python(parameters)?;
+        self.inner.set_model3d_parameters(&parameters).map_err(generator_error)
     }
     #[staticmethod]
     fn parse_json(s: &str) -> PyResult<Self> {
@@ -577,6 +599,31 @@ impl PyClip {
         let parameters: ShapeParameters = generator_parameters_from_python(parameters)?;
         let inner = Clip::new_shape(duration, &parameters, name, id).map_err(generator_error)?;
         Ok(Self { inner })
+    }
+    /// A clip playing a Model3D generator (a 3D object) built from a
+    /// parameters dict.
+    #[staticmethod]
+    #[pyo3(signature = (duration, parameters, name=None, id=None))]
+    fn new_model3d(
+        duration: f64,
+        parameters: &Bound<PyAny>,
+        name: Option<String>,
+        id: Option<String>,
+    ) -> PyResult<Self> {
+        let parameters: Model3dParameters = generator_parameters_from_python(parameters)?;
+        let inner = Clip::new_model3d(duration, &parameters, name, id).map_err(generator_error)?;
+        Ok(Self { inner })
+    }
+    fn is_model3d_clip(&self) -> bool {
+        self.inner.is_model3d_clip()
+    }
+    fn get_model3d_parameters(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let parameters = self.inner.model3d_parameters().map_err(generator_error)?;
+        generator_parameters_to_python(py, &parameters)
+    }
+    fn set_model3d_parameters(&mut self, parameters: &Bound<PyAny>) -> PyResult<()> {
+        let parameters: Model3dParameters = generator_parameters_from_python(parameters)?;
+        self.inner.set_model3d_parameters(&parameters).map_err(generator_error)
     }
     fn is_text_clip(&self) -> bool {
         self.inner.is_text_clip()
@@ -2162,8 +2209,8 @@ impl PyTimeline {
         self.inner.sanitize();
     }
 
-    /// Clear the `target_url` of every media reference, every effect and every
-    /// uploaded font.
+    /// Clear the `target_url` of every media reference, every effect, every
+    /// uploaded font and every uploaded 3D model.
     fn clear_target_urls(&mut self) {
         self.inner.clear_target_urls();
     }
@@ -2241,6 +2288,30 @@ impl PyTimeline {
     /// Returns how many had one. `clear_target_urls` does this too.
     fn clear_font_target_urls(&mut self) -> usize {
         self.inner.clear_font_target_urls()
+    }
+
+    /// Every distinct asset id of the uploaded models the 3D clips draw,
+    /// clips inside composite clips included, in timeline order: the ids to
+    /// resolve for `set_model3d_target_urls`.
+    fn model3d_asset_ids(&self) -> Vec<String> {
+        self.inner.model3d_asset_ids()
+    }
+
+    /// Set the `target_url` of every 3D clip whose uploaded model's
+    /// `asset_id` is in `urls` (asset id -> URL). Returns how many were set.
+    fn set_model3d_target_urls(&mut self, urls: std::collections::HashMap<String, String>) -> usize {
+        self.inner.set_model3d_target_urls(&urls)
+    }
+
+    /// `set_model3d_target_urls` for the single asset `asset_id`.
+    fn set_model3d_target_url(&mut self, asset_id: &str, url: &str) -> usize {
+        self.inner.set_model3d_target_url(asset_id, url)
+    }
+
+    /// Remove the `target_url` of every 3D clip, keeping the asset ids.
+    /// Returns how many had one. `clear_target_urls` does this too.
+    fn clear_model3d_target_urls(&mut self) -> usize {
+        self.inner.clear_model3d_target_urls()
     }
 
     fn get_name(&self) -> Option<String> {
