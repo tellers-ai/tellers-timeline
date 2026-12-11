@@ -1657,12 +1657,15 @@ impl MediaReference {
         }
     }
 
-    /// Clear the `target_url` on an external reference, leaving an empty string.
-    ///
-    /// No-op for generator references, which have no `target_url`.
+    /// Clear the `target_url` on an external reference, leaving an empty
+    /// string, and the resolved `target_url` of an uploaded 3D model (see
+    /// [`crate::model3d`]). Other generator references have none.
     pub fn clear_target_url(&mut self) {
-        if let MediaReference::ExternalReference { target_url, .. } = self {
-            target_url.clear();
+        match self {
+            MediaReference::ExternalReference { target_url, .. } => target_url.clear(),
+            MediaReference::GeneratorReference { .. } => {
+                self.clear_model3d_target_url();
+            }
         }
     }
 
@@ -1897,9 +1900,10 @@ impl Timeline {
     pub fn rename_track(&mut self, id: &str, name: Option<String>) -> bool {
         self.tracks.rename_track(id, name)
     }
-    /// Clear the `target_url` on every media reference of every clip, on
-    /// every effect (see [`crate::effect_assets`]) and on every uploaded font
-    /// (see [`crate::fonts`]) in the timeline.
+    /// Clear the `target_url` on every media reference of every clip (an
+    /// uploaded 3D model's too, see [`crate::model3d`]), on every effect (see
+    /// [`crate::effect_assets`]) and on every uploaded font (see
+    /// [`crate::fonts`]) in the timeline.
     ///
     /// Used before serving a project or applying a front-end update so that
     /// ephemeral (e.g. presigned) URLs are not persisted or sent onward;

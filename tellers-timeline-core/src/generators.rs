@@ -20,7 +20,7 @@ use crate::types::{Clip, GeneratorParameters, MediaReference, Seconds, TimeRange
 pub const TEXT_GENERATOR_KIND: &str = "Text";
 pub const SHAPE_GENERATOR_KIND: &str = "Shape";
 
-type Extra = serde_json::Map<String, serde_json::Value>;
+pub(crate) type Extra = serde_json::Map<String, serde_json::Value>;
 
 /// A string enum read the way the player reads it: a value it does not know
 /// does not fail the read but is kept as `Other` and written back as it is.
@@ -86,6 +86,7 @@ macro_rules! lenient_str_enum {
         }
     };
 }
+pub(crate) use lenient_str_enum;
 
 /// One word of a Text clip, timed in seconds from the clip start.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
@@ -432,14 +433,14 @@ impl std::fmt::Display for GeneratorError {
 
 impl std::error::Error for GeneratorError {}
 
-fn to_object<T: Serialize>(value: &T) -> Result<Extra, GeneratorError> {
+pub(crate) fn to_object<T: Serialize>(value: &T) -> Result<Extra, GeneratorError> {
     match serde_json::to_value(value).map_err(|e| GeneratorError::Invalid(e.to_string()))? {
         serde_json::Value::Object(map) => Ok(map),
         _ => Err(GeneratorError::Invalid("parameters must be an object".to_string())),
     }
 }
 
-fn generator_reference(kind: &str, parameters: Extra, name: Option<String>) -> MediaReference {
+pub(crate) fn generator_reference(kind: &str, parameters: Extra, name: Option<String>) -> MediaReference {
     MediaReference::GeneratorReference {
         generator_kind: kind.to_string(),
         available_range: None,
@@ -475,7 +476,7 @@ impl MediaReference {
         Ok(generator_reference(SHAPE_GENERATOR_KIND, to_object(parameters)?, name))
     }
 
-    fn generator_object(&self, expected: &'static str) -> Result<&Extra, GeneratorError> {
+    pub(crate) fn generator_object(&self, expected: &'static str) -> Result<&Extra, GeneratorError> {
         match self {
             MediaReference::GeneratorReference { generator_kind, parameters, .. }
                 if generator_kind == expected =>
@@ -489,7 +490,7 @@ impl MediaReference {
         }
     }
 
-    fn generator_object_mut(&mut self, expected: &'static str) -> Result<&mut Extra, GeneratorError> {
+    pub(crate) fn generator_object_mut(&mut self, expected: &'static str) -> Result<&mut Extra, GeneratorError> {
         let found = self.generator_kind().cloned();
         match self {
             MediaReference::GeneratorReference { generator_kind, parameters, .. }
@@ -534,14 +535,14 @@ impl MediaReference {
 }
 
 impl Clip {
-    fn active_reference(&self) -> Result<&MediaReference, GeneratorError> {
+    pub(crate) fn active_reference(&self) -> Result<&MediaReference, GeneratorError> {
         self.active_media_reference_key
             .as_ref()
             .and_then(|key| self.media_references.get(key))
             .ok_or(GeneratorError::NoActiveReference)
     }
 
-    fn active_reference_mut(&mut self) -> Result<&mut MediaReference, GeneratorError> {
+    pub(crate) fn active_reference_mut(&mut self) -> Result<&mut MediaReference, GeneratorError> {
         self.active_media_reference_key
             .as_ref()
             .and_then(|key| self.media_references.get_mut(key))

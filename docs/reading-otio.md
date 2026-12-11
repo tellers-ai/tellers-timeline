@@ -118,6 +118,24 @@ items:
       `points` (`[x, y]` pairs, (0, 0) the box's center and ±0.5 its edges; a
       single point is a dot), a `width` in pixels of a 1080-high frame and a
       `color`
+  - `Model3D`: a **3D object**, drawn live with three.js, full frame on a
+    transparent background.
+    - the model: `asset_id` (an uploaded `.glb` / `.gltf`, whose
+      `target_url` the host resolves before playing and strips before
+      saving, like an uploaded font's), or `url` (a model on the net), not
+      both; with neither, `primitive` (`box`, `sphere`, `cylinder`, `cone`,
+      `torus`, `torus_knot`, `icosahedron`, `plane`) is drawn
+    - the object, centred and scaled to radius 1: `rotation_x/y/z` (degrees),
+      `spin_x/y/z` (degrees per second), `position_x/y/z`, `scale`, `opacity`
+    - the camera: `camera_orbit`, `camera_elevation`, `camera_distance` (1
+      frames the object), `fov`
+    - the model's `animation` (name or index), `animation_speed`,
+      `animation_loop`, `animation_offset`
+    - the look: `style` (`solid`, `edges`, `wireframe`), `line_color`,
+      `environment` (`studio`, `none`), `light_intensity`; a primitive's
+      `color`, `metalness`, `roughness`
+    - rotations, positions, `scale`, `opacity` and the camera are a number or
+      `{keyframes: [{t, v, ease?}]}`, `t` in seconds from the clip's start
 
 ## Effects: how a clip looks and sounds
 
@@ -172,8 +190,8 @@ The player reads three of them:
 | `Cropping` | crop insets | Crops the picture. |
 | `Fairlight Clip Volume and Fades` | `volume` (dB) | Legacy clip volume, read only when the clip's `tellers.ai.Volume` sets no `volume` (that one wins). Never written. |
 
-Text clips are placed by the tellers `Transform` effect instead. Shape clips
-take it too, on top of any Resolve `Transform` and `Cropping`. A
+Text clips are placed by the tellers `Transform` effect instead. Shape and
+3D clips take it too, on top of any Resolve `Transform` and `Cropping`. A
 Rich Text clip uses its own `position`, with the tellers `Transform` applied
 on top.
 

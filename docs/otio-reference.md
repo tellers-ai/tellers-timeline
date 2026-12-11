@@ -140,14 +140,14 @@ What a clip plays, chosen by `OTIO_SCHEMA`. `MissingReference.1` is also accepte
 | `OTIO_SCHEMA` | `"GeneratorReference.1"` | yes |  | Picks the kind of reference. |
 | `available_image_bounds` | any JSON |  |  | OTIO image bounds; unused by the player. |
 | `available_range` | [TimeRange](#timerange) \| null |  |  | The time range the media file covers, in its own time; `source_range` stays inside it. |
-| `generator_kind` | string | yes |  | `Rich` (Resolve Rich Text: HTML), `Text` (plain text), `Shape` (rectangle, ellipse, polygon or star, line, path) or another generator. |
+| `generator_kind` | string | yes |  | `Rich` (Resolve Rich Text: HTML), `Text` (plain text), `Shape` (rectangle, ellipse, polygon or star, line, path), `Model3D` (a 3D object: an uploaded or linked glTF model, or a primitive) or another generator. |
 | `metadata` | any JSON |  |  | Free JSON. `tellers.ai` holds asset details such as the asset id. |
 | `name` | string \| null |  |  | Display name. |
 | `parameters` | [GeneratorParameters](#generatorparameters) |  |  | The generator's parameters; see GeneratorParameters. |
 
 ### GeneratorParameters
 
-The parameters of a generator reference: a Resolve `Rich Text` block for `generator_kind: "Rich"`, or the player's own keys for `Text` and `Shape` generators (see the reading guide). Other keys are kept as they are.
+The parameters of a generator reference: a Resolve `Rich Text` block for `generator_kind: "Rich"`, or the player's own keys for `Text`, `Shape` and `Model3D` generators (see the reading guide). Other keys are kept as they are.
 
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|

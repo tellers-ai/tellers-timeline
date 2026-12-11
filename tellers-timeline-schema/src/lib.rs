@@ -105,8 +105,8 @@ pub const TYPE_DOCS: &[(&str, &str)] = &[
     (
         "GeneratorParameters",
         "The parameters of a generator reference: a Resolve `Rich Text` block for \
-         `generator_kind: \"Rich\"`, or the player's own keys for `Text` and `Shape` \
-         generators (see the reading guide). Other keys are kept as they are.",
+         `generator_kind: \"Rich\"`, or the player's own keys for `Text`, `Shape` and \
+         `Model3D` generators (see the reading guide). Other keys are kept as they are.",
     ),
     (
         "Effect",
@@ -319,7 +319,8 @@ pub const FIELD_DOCS: &[(&str, &str, &str)] = &[
         "MediaReference",
         "generator_kind",
         "`Rich` (Resolve Rich Text: HTML), `Text` (plain text), `Shape` (rectangle, ellipse, \
-         polygon or star, line, path) or another generator.",
+         polygon or star, line, path), `Model3D` (a 3D object: an uploaded or linked glTF model, \
+         or a primitive) or another generator.",
     ),
     ("MediaReference", "parameters", "The generator's parameters; see GeneratorParameters."),
     (
