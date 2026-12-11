@@ -280,3 +280,104 @@ fn stack_sanitize_keeps_non_dangling_sync_clips() {
     assert_eq!(sync_clips_id(&stack.children[0].items[0]), Some(42));
     assert_eq!(sync_clips_id(&stack.children[1].items[0]), Some(42));
 }
+
+/// A clip whose active media lasts `media` seconds.
+fn clip_with_media(duration: f64, media: f64, id: &str) -> Clip {
+    let mut clip = clip(duration, Some(id));
+    if let Some(MediaReference::ExternalReference {
+        available_range, ..
+    }) = clip.media_references.get_mut("DEFAULT_MEDIA")
+    {
+        *available_range = Some(TimeRange {
+            otio_schema: "TimeRange.1".to_string(),
+            start_time: RationalTime {
+                otio_schema: "RationalTime.1".to_string(),
+                rate: 1.0,
+                value: 0.0,
+            },
+            duration: RationalTime {
+                otio_schema: "RationalTime.1".to_string(),
+                rate: 1.0,
+                value: media,
+            },
+        });
+    }
+    clip
+}
+
+fn start_of(track: &Track, id: &str) -> f64 {
+    let index = track
+        .items
+        .iter()
+        .position(|item| item.get_id().as_deref() == Some(id))
+        .unwrap_or_else(|| panic!("{id} is on the track"));
+    track.start_time_of_item(index)
+}
+
+#[test]
+fn stack_sanitize_shortening_a_clip_leaves_a_gap_and_moves_nothing() {
+    let mut track = Track::new(TrackKind::Video, Some("video".to_string()));
+    track.items.push(Item::Clip(clip_with_media(5.0, 3.0, "short")));
+    track.items.push(Item::Clip(clip(2.0, Some("next"))));
+    let mut stack = Stack {
+        children: vec![track],
+        ..Stack::default()
+    };
+
+    stack.sanitize();
+
+    let track = &stack.children[0];
+    assert_eq!(track.items[0].duration(), 3.0);
+    assert!(matches!(track.items[1], Item::Gap(_)));
+    assert_eq!(track.items[1].duration(), 2.0);
+    assert_eq!(start_of(track, "next"), 5.0);
+}
+
+/// An audio clip copied from a video whose media has no length (a stock
+/// clip not yet probed) is dropped by sanitize, and its video with it: synced
+/// clips go together. Both leave their time as gaps, so the pairs after them
+/// stay where they were, in sync.
+#[test]
+fn stack_sanitize_dropping_an_empty_audio_clip_keeps_its_partners_in_sync() {
+    let mut video = Track::new(TrackKind::Video, Some("video".to_string()));
+    let mut audio = Track::new(TrackKind::Audio, Some("audio".to_string()));
+    for (index, (duration, media)) in [(4.0, 0.0), (3.5, 10.0), (3.5, 0.0), (3.5, 20.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let link = index as i64 + 1;
+        let mut v = clip(duration, None);
+        set_sync_clips(&mut v, link);
+        v.set_id(Some(format!("v{link}")));
+        video.items.push(Item::Clip(v));
+        let mut a = clip_with_media(duration, media, "a");
+        set_sync_clips(&mut a, link);
+        a.set_id(Some(format!("a{link}")));
+        audio.items.push(Item::Clip(a));
+    }
+    let mut stack = Stack {
+        children: vec![audio, video],
+        ..Stack::default()
+    };
+
+    stack.sanitize();
+
+    let (audio, video) = (&stack.children[0], &stack.children[1]);
+    for link in [2, 4] {
+        assert_eq!(
+            start_of(audio, &format!("a{link}")),
+            start_of(video, &format!("v{link}")),
+            "a{link} stays under v{link}"
+        );
+    }
+    for id in ["a1", "a3"] {
+        assert!(audio.get_item_by_id(id).is_none(), "{id} has no media");
+    }
+    for id in ["v1", "v3"] {
+        assert!(video.get_item_by_id(id).is_none(), "{id} goes with its sound");
+    }
+    assert_eq!(start_of(audio, "a2"), 4.0);
+    assert_eq!(start_of(video, "v2"), 4.0);
+    assert_eq!(start_of(audio, "a4"), 11.0);
+    assert_eq!(start_of(video, "v4"), 11.0);
+}
