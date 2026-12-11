@@ -95,7 +95,7 @@ The examples above use the published packages. The table covers the current `mai
 | Assemble a rough cut | Insert, move, trim, split, or delete clips. Push later material to make room, or overwrite just the overlapping range. |
 | Keep dialogue in sync | Link a camera clip to one or more audio tracks. Splits and trims propagate to its sync partners. |
 | Describe a finished edit | Store markers, transitions, nested compositions, text, transforms, and color grading as timeline data. |
-| Clean up an import | `sanitize()` repairs missing or duplicate track and item IDs, merges adjacent gaps, and clamps clips to available media. |
+| Clean up an import | `sanitize()` repairs missing or duplicate track and item IDs, merges adjacent gaps, and clamps clips to available media. Nothing moves in time: a clip it shortens leaves the rest as a gap, and a clip it drops takes its sync partners with it, each leaving a gap. |
 | Protect approved material | `TimelineEditor` checks a batch of edits against named clip, track, or time-range locks before committing it. |
 
 ### Clip insertion policies

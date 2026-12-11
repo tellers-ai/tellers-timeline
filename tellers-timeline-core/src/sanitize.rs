@@ -1,5 +1,5 @@
 use crate::{
-    strip_moved_detection_settings, IdMetadataExt, Item, Stack,
+    strip_moved_detection_settings, Gap, IdMetadataExt, Item, Stack,
     Timeline, Track,
 };
 use std::collections::{HashMap, HashSet};
@@ -68,10 +68,26 @@ impl Track {
         }
     }
 
+    /// Shorten every clip to the media it has. The time a clip loses becomes a
+    /// gap right after it, so nothing later on the track moves: closing the
+    /// space would pull every following clip earlier and out of sync with its
+    /// partners on the other tracks (an audio clip copied with a zero-length
+    /// media range used to vanish this way and drag the rest of its track
+    /// along). A clip shortened to nothing is then dropped by
+    /// [`Track::remove_zero_length_items`], leaving that gap in its place.
     pub(crate) fn clamp_clips_to_available_ranges(&mut self) {
-        for it in &mut self.items {
-            it.clamp_to_active_available_range();
+        let mut items = Vec::with_capacity(self.items.len());
+        for mut item in self.items.drain(..) {
+            let before = item.duration();
+            item.clamp_to_active_available_range();
+            let lost = before - item.duration();
+            let is_clip = matches!(item, Item::Clip(_));
+            items.push(item);
+            if is_clip && lost > 1e-9 {
+                items.push(Item::Gap(Gap::new(lost, None)));
+            }
         }
+        self.items = items;
     }
 
     pub(crate) fn clamp_negative_durations(&mut self) {
@@ -138,6 +154,7 @@ impl Track {
 
 impl Stack {
     pub fn sanitize(&mut self) {
+        self.drop_emptied_sync_groups();
         for t in &mut self.children {
             if self.composite_content {
                 t.sanitize_composite_track();
@@ -151,6 +168,7 @@ impl Stack {
     }
 
     pub(crate) fn sanitize_preserving_all_gap_tracks(&mut self) {
+        self.drop_emptied_sync_groups();
         for t in &mut self.children {
             if self.composite_content {
                 t.sanitize_composite_track();
@@ -161,6 +179,45 @@ impl Stack {
         self.strip_moved_detection_settings();
         self.ensure_unique_timeline_ids();
         self.cleanup_dangling_sync_clips();
+    }
+
+    /// Synced clips go together: when sanitize is about to drop a clip
+    /// because it has no length left (no media for it, a negative duration),
+    /// every clip of its link group on every track is replaced with a gap as
+    /// long as that clip. A video never loses its sound alone, nor a sound its
+    /// picture, and since each partner leaves its time as a gap, nothing else
+    /// on any track moves.
+    fn drop_emptied_sync_groups(&mut self) {
+        let mut emptied: HashSet<i64> = HashSet::new();
+        for track in &mut self.children {
+            track.clamp_clips_to_available_ranges();
+            for item in &track.items {
+                if let Item::Clip(clip) = item {
+                    if clip.source_range.duration.to_seconds() <= 0.0 {
+                        if let Some(sync_clips_id) = clip.sync_clips_id() {
+                            emptied.insert(sync_clips_id);
+                        }
+                    }
+                }
+            }
+        }
+        if emptied.is_empty() {
+            return;
+        }
+        for track in &mut self.children {
+            for item in &mut track.items {
+                let Item::Clip(clip) = item else {
+                    continue;
+                };
+                if clip
+                    .sync_clips_id()
+                    .is_some_and(|sync_clips_id| emptied.contains(&sync_clips_id))
+                {
+                    let duration = clip.source_range.duration.to_seconds().max(0.0);
+                    *item = Item::Gap(Gap::new(duration, None));
+                }
+            }
+        }
     }
 
     /// Drop the detection settings now the player's (video-player-js #690)
