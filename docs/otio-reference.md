@@ -331,6 +331,7 @@ The same effect can sit on a clip or a track (applied to each of its clips); cli
 | [ColorMatrix](#effect-colormatrix) | `tellers.ai.ColorMatrix` | video (picture) | `preset`, `hue`, `amount`, `regions`, `detect` |
 | [HslAdjustment](#effect-hsladjustment) | `tellers.ai.HslAdjustment` | video (picture) | `hue`, `saturation`, `lightness`, `colorize`, `amount`, `regions`, `detect` |
 | [ColorLut](#effect-colorlut) | `tellers.ai.ColorLut` | video (picture) | `asset_id`, `target_url` |
+| [Shader](#effect-shader) | `tellers.ai.Shader` | video (picture) | `source`, `input`, `amount`, `speed`, `k`, `regions`, `detect` |
 | [Noise](#effect-noise) | `tellers.ai.Noise` | video (picture) | `amount`, `speed`, `seed`, `regions`, `detect` |
 | [RGBSplit](#effect-rgbsplit) | `tellers.ai.RGBSplit` | video (picture) | `amount`, `angle`, `regions`, `detect` |
 | [ZoomBlur](#effect-zoomblur) | `tellers.ai.ZoomBlur` | video (picture) | `strength`, `centerX`, `centerY`, `innerRadius`, `regions`, `detect` |
@@ -463,6 +464,21 @@ The same effect can sit on a clip or a track (applied to each of its clips); cli
 |---|---|
 | `asset_id` | string |
 | `target_url` | string |
+
+<a id="effect-shader"></a>
+### Shader
+
+`tellers.ai.Shader`, applies to video (picture).
+
+| Parameter | Value |
+|---|---|
+| `source` | string |
+| `input` | `"clip"` \| `"below"` |
+| `amount` | [animatable](#animatable-parameters) number |
+| `speed` | [animatable](#animatable-parameters) number |
+| `k` | [animatable](#animatable-parameters) number |
+| `regions` | array of [Mask](#effect-mask) parameter objects; the effect shows only inside them, nowhere when empty |
+| `detect` | object: the subject the player detects to fill `regions` (a filter) or the shape (a Mask); see [Detect](#detect) |
 
 <a id="effect-noise"></a>
 ### Noise
