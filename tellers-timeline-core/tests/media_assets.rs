@@ -164,3 +164,35 @@ fn a_legacy_root_media_id_is_read() {
     .unwrap();
     assert_eq!(tl.media_asset_ids(), vec!["legacy"]);
 }
+#[test]
+fn alpha_matte_uses_media_urls_and_retains_its_range_on_bypass() {
+    use tellers_timeline_core::TellersEffect;
+
+    let mut tl = timeline();
+    let matte = TellersEffect::new("AlphaMatte")
+        .with_parameter("source_id", "a")
+        .with_parameter("media_id", "mask")
+        .with_parameter("source_start", 0.0)
+        .with_parameter("duration", 2.0)
+        .with_enabled(false);
+    assert!(matte.validate().is_ok());
+    assert!(matte.clone().with_parameter("duration", 0.0).validate().is_err());
+    assert!(matte.clone().with_parameter("media_id", "a").validate().is_err());
+
+    let mut first = true;
+    tl.for_each_clip_mut(&mut |clip| {
+        if first {
+            clip.effects.push(matte.to_effect());
+            first = false;
+        }
+    });
+    assert_eq!(tl.media_asset_ids(), ["a", "mask", "b", "c"]);
+    assert_eq!(tl.set_media_target_url("mask", "signed.mp4"), 1);
+    let params = |tl: &Timeline| {
+        serde_json::to_value(tl).unwrap()["tracks"]["children"][0]["children"][0]
+            ["effects"][0]["metadata"]["tellers.ai"]["parameters"].clone()
+    };
+    assert_eq!(params(&tl)["target_url"], "signed.mp4");
+    assert_eq!(tl.clear_media_asset_target_urls(), 1);
+    assert_eq!(params(&tl), json!(matte.parameters));
+}

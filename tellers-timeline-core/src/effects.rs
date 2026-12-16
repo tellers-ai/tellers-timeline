@@ -703,6 +703,18 @@ pub const EFFECT_SPECS: &[EffectSpec] = &[
         ],
     ),
     effect(
+        "AlphaMatte",
+        Video,
+        &[
+            string("media_id"),
+            string("source_id"),
+            anim("source_start"),
+            anim("duration"),
+            choice("mode", &["luma", "luma_inverted", "show"]),
+            string("target_url"),
+        ],
+    ),
+    effect(
         "TrackMatte",
         Video,
         &[
@@ -980,7 +992,7 @@ impl TellersEffect {
     /// Whether this effect belongs on a track of `kind` itself; see
     /// [`EffectTarget::allowed_on_track`].
     pub fn allowed_on_track(&self, kind: &TrackKind) -> bool {
-        self.spec().is_some_and(|spec| spec.target.allowed_on_track(kind))
+        self.spec().is_some_and(|spec| spec.name != "AlphaMatte" && spec.target.allowed_on_track(kind))
     }
 
     fn is_time(&self) -> bool {
@@ -1015,6 +1027,20 @@ impl TellersEffect {
         let spec = self
             .spec()
             .ok_or_else(|| format!("unknown effect_name {:?}", self.effect_name))?;
+        if spec.name == "AlphaMatte" {
+            let id = |key: &str| self.parameters.get(key).and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && *s == s.trim());
+            if id("media_id").is_none() || id("source_id").is_none() || id("source_id") == id("media_id") {
+                return Err("AlphaMatte needs distinct media_id and source_id".into());
+            }
+            // These are fixed properties of the derived file, never keyframes.
+            let seconds = |key: &str| self.parameters.get(key).and_then(Value::as_f64);
+            if !seconds("source_start").is_some_and(|s| s >= 0.0)
+                || !seconds("duration").is_some_and(|s| s > 0.0)
+            {
+                return Err("AlphaMatte needs a nonnegative source_start and positive duration".into());
+            }
+        }
         for (key, value) in &self.parameters {
             let param = spec
                 .parameter(key)
@@ -1305,11 +1331,14 @@ macro_rules! impl_effect_stage {
 }
 
 impl_effect_stage!(Clip, |c| c.effects, accepts |c, e|
-    !e.is_time() || (!c.is_generator_clip() && e.speed_is_playable()));
-impl_effect_stage!(CompositeStack, |s| s.effects, accepts |_s, e| !e.is_time());
+    (!e.is_time() || (!c.is_generator_clip() && e.speed_is_playable()))
+        && (bare_effect_name(&e.effect_name) != "AlphaMatte"
+            || (!c.is_generator_clip() && c.media_id().is_some()
+                && c.media_id() == e.parameters.get("source_id").and_then(Value::as_str))));
+impl_effect_stage!(CompositeStack, |s| s.effects, accepts |_s, e| !e.is_time() && bare_effect_name(&e.effect_name) != "AlphaMatte");
 impl_effect_stage!(Track, |t| t.effects, accepts |t, e| e.allowed_on_track(&t.kind));
 // OTIO timelines have no effects of their own; the root stack holds them.
-impl_effect_stage!(Timeline, |t| t.tracks.effects, accepts |_t, e| !e.is_time());
+impl_effect_stage!(Timeline, |t| t.tracks.effects, accepts |_t, e| !e.is_time() && bare_effect_name(&e.effect_name) != "AlphaMatte");
 
 /// A clip's or a composite clip's effects; gaps and transitions have none.
 impl EffectStage for Item {
@@ -1557,7 +1586,7 @@ impl Timeline {
         let nested = self.tracks.composite_path(item_id).is_some_and(|path| !path.is_empty());
         spec.target.allowed_on_item(&kind, item)
             && item.stage_accepts(effect)
-            && !(nested && (spec.target == EffectTarget::Time || spec.name == "ColorLut"))
+            && !(nested && (spec.target == EffectTarget::Time || matches!(spec.name, "ColorLut" | "AlphaMatte")))
     }
 
     fn effect_track(&self, track_id: &str) -> Option<&Track> {
