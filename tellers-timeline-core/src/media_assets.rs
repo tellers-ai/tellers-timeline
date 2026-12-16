@@ -97,6 +97,15 @@ pub fn for_each_clip_mut(tracks: &mut [Track], f: &mut dyn FnMut(&mut Clip)) {
     }
 }
 
+// AlphaMatte is a video dependency, so it travels through the same resolution
+// path as its owner, including a disabled attachment retained for re-enabling.
+fn matte_parameters(effect: &mut crate::Effect) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+    if effect.effect_name != "tellers.ai.AlphaMatte" {
+        return None;
+    }
+    effect.metadata.other.get_mut("tellers.ai")?.get_mut("parameters")?.as_object_mut()
+}
+
 impl Timeline {
     /// Visit every clip of the timeline, those inside composite clips
     /// included, in timeline order.
@@ -115,7 +124,11 @@ impl Timeline {
     pub fn media_asset_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
         self.for_each_clip(&mut |clip| {
-            if let Some(id) = clip.media_id() {
+            let mattes = clip.effects.iter()
+                .filter(|e| e.effect_name == "tellers.ai.AlphaMatte")
+                .filter_map(|e| e.metadata.other.get("tellers.ai")?.get("parameters")?
+                    .get(MEDIA_ID_KEY)?.as_str().map(str::trim).filter(|id| !id.is_empty()));
+            for id in clip.media_id().into_iter().chain(mattes) {
                 if !ids.iter().any(|known| known == id) {
                     ids.push(id.to_string());
                 }
@@ -130,6 +143,14 @@ impl Timeline {
     pub fn set_media_target_urls(&mut self, urls: &HashMap<String, String>) -> usize {
         let mut updated = 0;
         self.for_each_clip_mut(&mut |clip| {
+            for params in clip.effects.iter_mut().filter_map(matte_parameters) {
+                if let Some(url) = params.get(MEDIA_ID_KEY).and_then(|v| v.as_str())
+                    .and_then(|id| urls.get(id.trim())).map(|s| s.trim()).filter(|s| !s.is_empty())
+                {
+                    params.insert("target_url".into(), url.into());
+                    updated += 1;
+                }
+            }
             let Some(url) = clip
                 .media_id()
                 .and_then(|id| urls.get(id))
@@ -161,6 +182,11 @@ impl Timeline {
     pub fn clear_media_asset_target_urls(&mut self) -> usize {
         let mut cleared = 0;
         self.for_each_clip_mut(&mut |clip| {
+            for params in clip.effects.iter_mut().filter_map(matte_parameters) {
+                if params.remove("target_url").is_some() {
+                    cleared += 1;
+                }
+            }
             for reference in clip.media_references.values_mut() {
                 if reference.media_id().is_none() {
                     continue;

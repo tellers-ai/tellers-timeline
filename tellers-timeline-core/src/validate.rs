@@ -9,6 +9,8 @@ use crate::{
 pub enum ValidationError {
     #[error("negative duration for an item")]
     NegativeDuration,
+    #[error("invalid AlphaMatte on {owner}: {reason}")]
+    InvalidAlphaMatte { owner: String, reason: String },
     /// An enabled effect naming a track no other video track matches; see
     /// [`crate::track_refs`].
     #[error("{effect} on {owner} names track {track:?}, which no other video track matches")]
@@ -42,7 +44,7 @@ pub enum ValidationError {
 }
 
 /// Effects the player reads once per owner: the first enabled one applies.
-const ONCE_PER_OWNER: &[&str] = &["Blend", "TrackMatte", "Volume", "Pan", "Pitch", "MotionBlur"];
+const ONCE_PER_OWNER: &[&str] = &["Blend", "AlphaMatte", "TrackMatte", "Volume", "Pan", "Pitch", "MotionBlur"];
 
 pub fn validate_timeline(tl: &Timeline) -> Vec<ValidationError> {
     let mut errors = Vec::new();
@@ -86,7 +88,7 @@ fn check_player_support(tl: &Timeline, errors: &mut Vec<ValidationError>) {
         for (item_index, item) in track.items.iter().enumerate() {
             let owner = item.get_id().unwrap_or_else(|| format!("item {item_index} of track {track_index}"));
             match item {
-                Item::Clip(clip) => check_clip(clip, &owner, errors),
+                Item::Clip(clip) => check_clip(clip, &track.kind, &owner, errors),
                 Item::Composite(stack) => check_composite(stack, &owner, errors),
                 Item::Gap(_) | Item::Transition(_) => {}
             }
@@ -103,13 +105,32 @@ fn has_speed(effects: &[Effect]) -> bool {
 }
 
 fn check_not_on_clip(effects: &[Effect], owner: &str, errors: &mut Vec<ValidationError>) {
+    if enabled_tellers(effects).any(|e| e.effect_name == "AlphaMatte") {
+        errors.push(ValidationError::InvalidAlphaMatte {
+            owner: owner.to_string(), reason: "requires a video clip".into(),
+        });
+    }
     if has_speed(effects) {
         errors.push(ValidationError::SpeedNotOnClip { owner: owner.to_string() });
     }
 }
 
-fn check_clip(clip: &Clip, owner: &str, errors: &mut Vec<ValidationError>) {
+fn check_clip(clip: &Clip, kind: &TrackKind, owner: &str, errors: &mut Vec<ValidationError>) {
     check_duplicates(&clip.effects, owner, errors);
+    for matte in enabled_tellers(&clip.effects).filter(|e| e.effect_name == "AlphaMatte") {
+        let reason = if let Err(message) = matte.validate() {
+            message
+        } else if *kind != TrackKind::Video || clip.is_generator_clip()
+            || clip.media_id() != matte.parameters["source_id"].as_str()
+        {
+            "source_id must match the video clip".into()
+        } else if enabled_tellers(&clip.effects).any(|e| e.effect_name == "TrackMatte") {
+            "disable TrackMatte before adding AlphaMatte".into()
+        } else {
+            continue;
+        };
+        errors.push(ValidationError::InvalidAlphaMatte { owner: owner.to_string(), reason });
+    }
     if clip.is_generator_clip() {
         if has_speed(&clip.effects) {
             errors.push(ValidationError::SpeedOnGenerator { owner: owner.to_string() });
@@ -182,6 +203,9 @@ fn check_composite(stack: &CompositeStack, owner: &str, errors: &mut Vec<Validat
                     }
                     if has_speed(&clip.effects) {
                         skip(format!("the speed of {}", child()));
+                    }
+                    if enabled_tellers(&clip.effects).any(|e| e.effect_name == "AlphaMatte") {
+                        skip(format!("the AlphaMatte of {}", child()));
                     }
                     if enabled_tellers(&clip.effects).any(|e| e.effect_name == "ColorLut") {
                         skip(format!("the ColorLut of {}", child()));

@@ -661,7 +661,12 @@ fn effects_section(out: &mut String) {
         );
         out.push_str("| Parameter | Value |\n|---|---|\n");
         for param in spec.parameters {
-            let _ = writeln!(out, "| `{}` | {} |", param.name, kind_string(param.kind));
+            let kind = if spec.name == "AlphaMatte" && matches!(param.name, "source_start" | "duration") {
+                "number (seconds)".to_string()
+            } else {
+                kind_string(param.kind)
+            };
+            let _ = writeln!(out, "| `{}` | {} |", param.name, kind);
         }
         out.push('\n');
     }
@@ -755,6 +760,9 @@ fn effects_section(out: &mut String) {
          | `shape` | `\"rectangle\"` \\| `\"ellipse\"` (the subject's box; faces default to ellipses, others to rounded rectangles) \\| `\"outline\"` (its exact shape, keyframed as a `path`) |\n\
          | `padX`, `padY` | the look of the regions, as in a follow's `detect`, here beside `target`; no other key (the detection settings are the player's, see [Follow](#follow)) |\n",
         DETECT_MASK_PARAMETERS.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "),
+    );
+    out.push_str(
+        "### Clip alpha mattes\n\nAttach one grayscale video to a top-level video clip. `source_id` must match the original asset and `media_id` identifies the matte. Frame zero of the matte corresponds to `source_start` seconds in the original file. `duration` is the available matte length in seconds. Both values are fixed. Sample the matte at the original file time minus `source_start` through trims, splits, speed changes and reverse playback. White reveals the source. Use `luma_inverted` to reverse it, `show` to inspect the matte or `enabled: false` to bypass it. Resolve `target_url` at playback and strip it before saving. Disable any competing `TrackMatte` first.\n\n",
     );
     out.push_str(
         "### Track references\n\n\
