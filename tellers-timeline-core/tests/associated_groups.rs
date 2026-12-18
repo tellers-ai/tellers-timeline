@@ -571,14 +571,11 @@ fn syncing_by_hand_gathers_clips_into_the_video_group() {
     let sync_id = stack
         .sync_item(&["vid".into(), "free-audio".into(), "music".into()])
         .expect("sync succeeds");
-    // The free track is adopted; the clip on the audio group moved to a new
-    // partner track of V1 at the same time.
+    // The free track is adopted; the clip on the audio group moved, at the
+    // same time, to V1's own audio track, free over it.
     assert_eq!(track_id_of(&stack, "free-audio"), "F1");
     let music_track = track_id_of(&stack, "music");
-    assert!(
-        !["M1", "M0", "A1", "F1"].contains(&music_track.as_str()),
-        "got {music_track}"
-    );
+    assert_eq!(music_track, "A1");
     let (ti, ii, music) = stack.get_item("music").unwrap();
     assert_eq!(stack.children[ti].start_time_of_item(ii), 2.0);
     assert_eq!(sync_clips_id(music), Some(sync_id));
@@ -750,4 +747,163 @@ fn the_auto_created_mark_survives_a_json_round_trip() {
     let json = serde_json::to_string(&stack).unwrap();
     let back: Stack = serde_json::from_str(&json).unwrap();
     assert_eq!(back.children.iter().filter(|track| track.is_auto_created()).count(), 1);
+}
+
+fn start_of(stack: &Stack, item_id: &str) -> f64 {
+    let (track_index, item_index, _) = stack.get_item(item_id).unwrap();
+    stack.children[track_index].start_time_of_item(item_index)
+}
+
+#[test]
+fn unlinking_a_video_moves_its_audio_off_the_video_groups_track() {
+    let mut stack = host_stack(&["F1", "A1"], &["V1"]);
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        0.0,
+        "vid0",
+        vec![named_audio("a0", 2.0)]
+    ));
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        5.0,
+        "vid1",
+        vec![named_audio("a1", 2.0)]
+    ));
+    assert_eq!(track_id_of(&stack, "a1"), "A1");
+
+    assert_eq!(stack.unsync_item(&["vid1".into()]), 2);
+
+    // A1 is still vid0's audio lane: the unlinked audio goes to a plain track
+    // at the same time.
+    assert_eq!(sync_clips_id(stack.get_item("a1").unwrap().2), None);
+    assert_eq!(track_id_of(&stack, "a1"), "F1");
+    assert_eq!(start_of(&stack, "a1"), 5.0);
+    assert_eq!(track_id_of(&stack, "vid1"), "V1");
+    assert_eq!(track_id_of(&stack, "a0"), "A1");
+    assert!(sync_clips_id(stack.get_item("a0").unwrap().2).is_some());
+}
+
+#[test]
+fn unlinking_the_audio_clip_moves_it_the_same_way() {
+    let mut stack = host_stack(&["F1", "A1"], &["V1"]);
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        0.0,
+        "vid0",
+        vec![named_audio("a0", 2.0)]
+    ));
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        5.0,
+        "vid1",
+        vec![named_audio("a1", 2.0)]
+    ));
+
+    assert_eq!(stack.unsync_item(&["a1".into()]), 2);
+
+    assert_eq!(sync_clips_id(stack.get_item("vid1").unwrap().2), None);
+    assert_eq!(track_id_of(&stack, "a1"), "F1");
+    assert_eq!(start_of(&stack, "a1"), 5.0);
+}
+
+#[test]
+fn unlinking_the_only_column_keeps_its_audio_on_the_now_free_track() {
+    let mut stack = host_stack(&["F1", "A1"], &["V1"]);
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        0.0,
+        "vid0",
+        vec![named_audio("a0", 2.0)]
+    ));
+
+    assert_eq!(stack.unsync_item(&["vid0".into()]), 2);
+
+    assert_eq!(track_id_of(&stack, "a0"), "A1");
+    assert!(stack.track_is_free(track_index_by_id(&stack, "A1")));
+}
+
+#[test]
+fn unlinking_creates_a_plain_audio_track_when_none_is_free() {
+    let mut stack = host_stack(&["A1"], &["V1"]);
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        0.0,
+        "vid0",
+        vec![named_audio("a0", 2.0)]
+    ));
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        5.0,
+        "vid1",
+        vec![named_audio("a1", 2.0)]
+    ));
+    let tracks_before = stack.children.len();
+
+    assert_eq!(stack.unsync_item(&["vid1".into()]), 2);
+
+    assert_eq!(stack.children.len(), tracks_before + 1);
+    let (track_index, _, _) = stack.get_item("a1").unwrap();
+    assert_eq!(track_index, 0, "new track at the bottom: {:?}", ids(&stack));
+    assert_eq!(stack.children[0].kind, TrackKind::Audio);
+    assert!(stack.children[0].is_auto_created());
+    assert_eq!(start_of(&stack, "a1"), 5.0);
+    assert!(stack.track_is_free(0));
+}
+
+#[test]
+fn linking_a_clip_from_another_videos_lane_moves_it_to_this_videos_lane() {
+    let mut stack = host_stack(&["A2", "A1"], &["V1", "V2"]);
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        10.0,
+        "vid0",
+        vec![named_audio("a0", 2.0)]
+    ));
+    assert!(insert_column(
+        &mut stack,
+        "V2",
+        10.0,
+        "vid9",
+        vec![named_audio("a9", 2.0)]
+    ));
+    assert!(insert_column(
+        &mut stack,
+        "V2",
+        2.0,
+        "vid8",
+        vec![named_audio("voice", 2.0)]
+    ));
+    let v2_lane = track_id_of(&stack, "a9");
+    assert_eq!(track_id_of(&stack, "voice"), v2_lane);
+    assert_eq!(track_id_of(&stack, "a0"), "A1");
+    assert!(insert_plain(
+        &mut stack,
+        "V1",
+        2.0,
+        Item::Clip(clip(3.0, Some("vid")))
+    ));
+
+    // Relink V2's voice to the picture on V1.
+    let sync_id = stack
+        .sync_item(&["vid".into(), "voice".into()])
+        .expect("sync succeeds");
+
+    // The voice sat on V2's audio lane: it moves, at the same time, to V1's
+    // lane, free over it, instead of staying in V2's group.
+    assert_eq!(track_id_of(&stack, "voice"), "A1");
+    assert_eq!(start_of(&stack, "voice"), 2.0);
+    assert_eq!(
+        sync_clips_id(stack.get_item("voice").unwrap().2),
+        Some(sync_id)
+    );
+    assert_eq!(sync_clips_id(stack.get_item("vid8").unwrap().2), None);
+    assert_eq!(track_id_of(&stack, "a9"), v2_lane);
 }
