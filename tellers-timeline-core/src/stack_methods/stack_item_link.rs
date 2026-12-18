@@ -268,9 +268,7 @@ impl Stack {
             if track_index == owner_index || self.group_owner_of(track_index) == owner_index {
                 continue;
             }
-            if self.track_is_free(track_index) {
-                continue;
-            }
+            let on_free_track = self.track_is_free(track_index);
             // Move the clip into the owner's group, at the same time.
             let start = self.children[track_index].start_time_of_item(item_index);
             let duration = self.children[track_index].items[item_index]
@@ -296,6 +294,12 @@ impl Stack {
                         )
                 })
                 .and_then(|index| self.children[index].get_id());
+            // A clip on a free track joins the group where it is, unless the
+            // owner already has a track of its kind free over its range: it
+            // then goes back there instead of adding another partner track.
+            if on_free_track && reusable.is_none() {
+                continue;
+            }
             let item = self.children[track_index].delete_clip(item_index, true)?;
             let new_index = match reusable.and_then(|id| self.get_track_by_id(&id)) {
                 Some((index, _)) => index,
