@@ -974,3 +974,64 @@ fn linking_from_a_free_track_stays_put_when_the_videos_lane_is_busy() {
     assert_eq!(track_id_of(&stack, "music"), "F1");
     assert_eq!(start_of(&stack, "music"), 1.0);
 }
+
+#[test]
+fn unlink_and_relink_drop_the_library_tracks_they_empty() {
+    let mut stack = host_stack(&["A1"], &["V1"]);
+    for (time, video, audio) in [(0.0, "vid0", "a0"), (5.0, "vid1", "a1")] {
+        assert!(insert_column(
+            &mut stack,
+            "V1",
+            time,
+            video,
+            vec![named_audio(audio, 2.0)]
+        ));
+    }
+    let tracks_before = stack.children.len();
+
+    // No free track: unlink makes one for a1.
+    assert_eq!(stack.unsync_item(&["vid1".into()]), 2);
+    assert_eq!(stack.children.len(), tracks_before + 1);
+    let made = track_id_of(&stack, "a1");
+
+    // Relinking takes a1 back to A1 and drops the track unlink made.
+    stack
+        .sync_item(&["vid1".into(), "a1".into()])
+        .expect("sync succeeds");
+    assert_eq!(track_id_of(&stack, "a1"), "A1");
+    assert_eq!(stack.children.len(), tracks_before, "{:?}", ids(&stack));
+    assert!(stack.get_track_by_id(&made).is_none());
+}
+
+#[test]
+fn link_keeps_empty_tracks_it_did_not_empty() {
+    let mut stack = host_stack(&["F1", "A1"], &["V1"]);
+    assert!(insert_column(
+        &mut stack,
+        "V1",
+        0.0,
+        "vid0",
+        vec![named_audio("a0", 2.0)]
+    ));
+    assert!(insert_plain(
+        &mut stack,
+        "V1",
+        5.0,
+        Item::Clip(clip(2.0, Some("vid1")))
+    ));
+    assert!(insert_plain(&mut stack, "F1", 5.0, named_audio("music", 2.0)));
+    // An empty library track that was already there.
+    let mut stray = empty_track(TrackKind::Audio, "stray", 10.0);
+    stray.set_auto_created(true);
+    stack.children.push(stray);
+
+    stack
+        .sync_item(&["vid1".into(), "music".into()])
+        .expect("sync succeeds");
+
+    // The music goes to V1's own A1. F1 is now empty but the host made it;
+    // stray was empty before the link.
+    assert_eq!(track_id_of(&stack, "music"), "A1");
+    assert!(stack.get_track_by_id("F1").is_some());
+    assert!(stack.get_track_by_id("stray").is_some());
+}

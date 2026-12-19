@@ -7,7 +7,8 @@ impl Stack {
     /// is no longer synced but sits on a video group's audio track (a lane
     /// reserved for that video's sound) is moved, at the same time, to a
     /// plain audio track: an existing one free over the clip, else a new one
-    /// at the bottom of the stack. Returns the number of clips unlinked.
+    /// at the bottom of the stack. A track the library created that this
+    /// leaves without a clip is removed. Returns the number of clips unlinked.
     pub fn unsync_item(&mut self, item_ids: &[String]) -> usize {
         let mut targets = Vec::new();
         let mut seen_targets = HashSet::new();
@@ -51,7 +52,9 @@ impl Stack {
             }
         }
         count += self.cleanup_singleton_sync_clips(&touched_sync_clips);
+        let filled_auto_tracks = self.auto_audio_tracks_with_clips();
         self.move_unsynced_audio_off_video_groups(&column_clip_ids);
+        self.drop_auto_tracks_emptied_since(&filled_auto_tracks);
         count
     }
 
@@ -176,6 +179,11 @@ impl Stack {
         count
     }
 
+    /// Link the given clips into one new sync column (see
+    /// [`Self::gather_sync_targets_into_one_group`] for where they move). A
+    /// track the library created that this leaves without a clip is removed.
+    /// Returns the new column's id, or `None` (nothing changed) when the
+    /// clips cannot be linked.
     pub fn sync_item(&mut self, item_ids: &[String]) -> Option<i64> {
         let mut targets = Vec::new();
         let mut seen_targets = HashSet::new();
@@ -190,6 +198,7 @@ impl Stack {
         }
 
         let backup = self.clone();
+        let filled_auto_tracks = self.auto_audio_tracks_with_clips();
         let Some(targets) = self.gather_sync_targets_into_one_group(targets) else {
             *self = backup;
             return None;
@@ -223,6 +232,8 @@ impl Stack {
             };
             super::set_resolve_sync_clips_id(&mut clip.metadata, sync_clips_id);
         }
+        // Last, so the targets' indices above stay valid.
+        self.drop_auto_tracks_emptied_since(&filled_auto_tracks);
 
         Some(sync_clips_id)
     }
