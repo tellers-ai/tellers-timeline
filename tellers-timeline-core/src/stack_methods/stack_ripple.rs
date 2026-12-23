@@ -87,11 +87,13 @@ impl Stack {
             return true;
         }
         let mut used_ids = self.collect_timeline_ids();
+        // A push only adds gaps, so every column stays on its tracks.
+        let tracks_by_sync_id = self.tracks_by_sync_clips_id();
         while let Some(sync_id) = pending.pop() {
             if !seen_ids.insert(sync_id) {
                 continue;
             }
-            for (track_index, _) in self.synced_clips_targets(sync_id) {
+            for &track_index in tracks_by_sync_id.get(&sync_id).into_iter().flatten() {
                 if !pushed_tracks.insert(track_index) {
                     continue;
                 }
@@ -264,11 +266,13 @@ impl Stack {
             return Some((removed, spans));
         }
         let mut seen_ids = own_ids.clone();
+        // A pull only takes gap time out, so every column stays on its tracks.
+        let tracks_by_sync_id = self.tracks_by_sync_clips_id();
         while let Some(sync_id) = pending.pop() {
             if !seen_ids.insert(sync_id) {
                 continue;
             }
-            for (track_index, _) in self.synced_clips_targets(sync_id) {
+            for &track_index in tracks_by_sync_id.get(&sync_id).into_iter().flatten() {
                 if spans.contains(track_index) {
                     continue;
                 }

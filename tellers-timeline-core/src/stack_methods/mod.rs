@@ -655,9 +655,9 @@ impl Stack {
         sync_groups_behind: &HashSet<i64>,
     ) -> HashSet<usize> {
         let mut tracks: HashSet<usize> = clips_to_delete.iter().map(|(ti, _)| *ti).collect();
-        for sync_id in sync_groups_behind {
-            for (ti, _) in self.synced_clips_targets(*sync_id) {
-                tracks.insert(ti);
+        for (sync_id, sync_tracks) in self.tracks_by_sync_clips_id() {
+            if sync_groups_behind.contains(&sync_id) {
+                tracks.extend(sync_tracks);
             }
         }
         tracks
@@ -729,6 +729,28 @@ impl Stack {
     fn clip_target(&self, item_id: &str) -> Option<(usize, usize)> {
         let (track_index, item_index, item) = self.get_item(item_id)?;
         matches!(item, Item::Clip(_)).then_some((track_index, item_index))
+    }
+
+    /// The tracks each sync column sits on, in stack order. For edits that
+    /// follow many columns: [`Self::synced_clips_targets`] searches the whole
+    /// stack for each one.
+    fn tracks_by_sync_clips_id(&self) -> HashMap<i64, Vec<usize>> {
+        let mut tracks: HashMap<i64, Vec<usize>> = HashMap::new();
+        for (track_index, track) in self.children.iter().enumerate() {
+            for item in &track.items {
+                let Item::Clip(clip) = item else {
+                    continue;
+                };
+                let Some(sync_clips_id) = resolve_sync_clips_id(&clip.metadata) else {
+                    continue;
+                };
+                let on = tracks.entry(sync_clips_id).or_default();
+                if on.last() != Some(&track_index) {
+                    on.push(track_index);
+                }
+            }
+        }
+        tracks
     }
 
     fn synced_clips_targets(&self, sync_clips_id: i64) -> Vec<(usize, usize)> {
@@ -944,7 +966,10 @@ impl Stack {
     fn synced_clip_states(&self) -> HashMap<String, SyncedClipState> {
         let mut states = HashMap::new();
         for (track_index, track) in self.children.iter().enumerate() {
-            for (item_index, item) in track.items.iter().enumerate() {
+            let mut end: Seconds = 0.0;
+            for item in &track.items {
+                let start = end;
+                end += item.duration().max(0.0);
                 let Item::Clip(clip) = item else {
                     continue;
                 };
@@ -958,7 +983,7 @@ impl Stack {
                     id,
                     SyncedClipState {
                         track_index,
-                        start: track.start_time_of_item(item_index),
+                        start,
                         duration: item.duration().max(0.0),
                         source_start: item_source_start(item),
                         sync_clips_id,
@@ -1414,6 +1439,37 @@ impl Stack {
             new_duration: Seconds,
             source_delta: Seconds,
         }
+        // Every synced clip is looked at, so each lookup below is one in an
+        // index: searching the stack for each made an edit quadratic in the
+        // number of synced clips.
+        let mut places: HashMap<String, (usize, usize, Seconds)> = HashMap::new();
+        for (track_index, track) in self.children.iter().enumerate() {
+            let mut end: Seconds = 0.0;
+            for (item_index, item) in track.items.iter().enumerate() {
+                let start = end;
+                end += item.duration().max(0.0);
+                if let Some(id) = item.get_id() {
+                    places.entry(id).or_insert((track_index, item_index, start));
+                }
+            }
+        }
+        // The synced clips of the tracks the edit left alone, by sync id.
+        let mut partners_by_sync_id: HashMap<i64, Vec<(&String, &SyncedClipState)>> =
+            HashMap::new();
+        for (id, state) in before_states {
+            if !modified_track_indices.contains(&state.track_index) {
+                partners_by_sync_id
+                    .entry(state.sync_clips_id)
+                    .or_default()
+                    .push((id, state));
+            }
+        }
+        let partners_of = |sync_clips_id: i64| {
+            partners_by_sync_id
+                .get(&sync_clips_id)
+                .map_or(&[][..], Vec::as_slice)
+        };
+
         let mut seen = HashSet::new();
         let mut changes: Vec<GroupChange> = Vec::new();
         let mut removed_groups: Vec<i64> = Vec::new();
@@ -1421,17 +1477,21 @@ impl Stack {
             if excluded_ids.contains(id) || !modified_track_indices.contains(&before.track_index) {
                 continue;
             }
-            let Some((track_index, item_index, item)) = self
-                .get_item(id)
-                .or_else(|| self.surviving_sync_fragment(before))
-            else {
+            let place = places.get(id).copied().or_else(|| {
+                self.surviving_sync_fragment(before)
+                    .map(|(track_index, item_index, _)| {
+                        let start = self.children[track_index].start_time_of_item(item_index);
+                        (track_index, item_index, start)
+                    })
+            });
+            let Some((track_index, item_index, start)) = place else {
                 // The clip was wiped out entirely: its column goes with it.
                 if seen.insert(before.sync_clips_id) {
                     removed_groups.push(before.sync_clips_id);
                 }
                 continue;
             };
-            let start = self.children[track_index].start_time_of_item(item_index);
+            let item = &self.children[track_index].items[item_index];
             let duration = item.duration().max(0.0);
             let start_delta = start - before.start;
             if (start_delta.abs() > EPS || (duration - before.duration).abs() > EPS)
@@ -1452,16 +1512,8 @@ impl Stack {
         // Partners of a removed column leave a gap where they were, as the
         // overridden clip did on the primary track.
         for sync_clips_id in removed_groups {
-            let partner_ids: Vec<String> = before_states
-                .iter()
-                .filter(|(_, state)| {
-                    state.sync_clips_id == sync_clips_id
-                        && !modified_track_indices.contains(&state.track_index)
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-            for partner_id in partner_ids {
-                let Some((track_index, item_index, _)) = self.get_item(&partner_id) else {
+            for (partner_id, _) in partners_of(sync_clips_id) {
+                let Some((track_index, item_index, _)) = self.get_item(partner_id) else {
                     continue;
                 };
                 self.children[track_index].delete_clip(item_index, true);
@@ -1471,17 +1523,13 @@ impl Stack {
 
         // Ripple already applied on a partner track: (from time, delta).
         let mut applied: HashMap<usize, Vec<(Seconds, Seconds)>> = HashMap::new();
+        // Partner tracks sanitized since they were last changed.
+        let mut clean: HashSet<usize> = HashSet::new();
         for change in changes {
-            let partners: Vec<(String, SyncedClipState)> = before_states
-                .iter()
-                .filter(|(_, state)| {
-                    state.sync_clips_id == change.sync_clips_id
-                        && !modified_track_indices.contains(&state.track_index)
-                })
-                .map(|(id, state)| (id.clone(), state.clone()))
-                .collect();
-            for (partner_id, before) in partners {
-                let Some((track_index, _, _)) = self.get_item(&partner_id) else {
+            for (partner_id, before) in partners_of(change.sync_clips_id) {
+                // Nothing below moves a clip to another track, so its track is
+                // still the one it was on; the clip itself may be gone.
+                let Some(&(track_index, _, _)) = places.get(*partner_id) else {
                     continue;
                 };
                 // How far earlier ripples on this track already moved it.
@@ -1500,11 +1548,23 @@ impl Stack {
                 let trimmed_in_place = change.start_delta >= -EPS
                     && new_end_rel <= change.old_duration + EPS
                     && change.new_duration < change.old_duration - EPS;
+                let delta = change.start_delta - already_shifted;
+
+                // A ripple carries every later column along: those partners
+                // are in place already, on a track with nothing to clean up.
+                let in_place = !trimmed_in_place
+                    && delta.abs() <= EPS
+                    && (change.new_duration - change.old_duration).abs() <= EPS
+                    && change.source_delta.abs() <= EPS;
+                if in_place && clean.contains(&track_index) {
+                    continue;
+                }
+                let Some((track_index, item_index, _)) = self.get_item(partner_id) else {
+                    continue;
+                };
+                clean.remove(&track_index);
 
                 if trimmed_in_place {
-                    let Some((_, item_index, _)) = self.get_item(&partner_id) else {
-                        continue;
-                    };
                     if change.start_delta > EPS {
                         self.resize_synced_clips_with_leading_gap(
                             vec![(track_index, item_index)],
@@ -1533,13 +1593,14 @@ impl Stack {
                         );
                     }
                     if change.source_delta.abs() > EPS && change.start_delta <= EPS {
-                        let Some((t, i, _)) = self.get_item(&partner_id) else {
+                        let Some((t, i, _)) = self.get_item(partner_id) else {
                             continue;
                         };
                         let shifted = item_source_start(&self.children[t].items[i]) + change.source_delta;
                         set_item_source_start(&mut self.children[t].items[i], shifted);
                     }
                     self.children[track_index].sanitize_preserving_all_gap_track();
+                    clean.insert(track_index);
                     continue;
                 }
 
@@ -1547,7 +1608,6 @@ impl Stack {
                 // content after it on the partner track follows, once per track.
                 // An earlier column's ripple already carried this partner part
                 // of the way, so only the rest is applied.
-                let delta = change.start_delta - already_shifted;
                 if delta.abs() > EPS {
                     let track = &mut self.children[track_index];
                     if delta > 0.0 {
@@ -1568,7 +1628,7 @@ impl Stack {
                 }
 
                 // Length: shorter fills with a gap in place, longer overrides what follows.
-                let Some((t, i, item)) = self.get_item(&partner_id) else {
+                let Some((t, i, item)) = self.get_item(partner_id) else {
                     continue;
                 };
                 let current_start = self.children[t].start_time_of_item(i);
@@ -1585,7 +1645,7 @@ impl Stack {
                     );
                 }
                 if change.source_delta.abs() > EPS {
-                    let Some((t, i, _)) = self.get_item(&partner_id) else {
+                    let Some((t, i, _)) = self.get_item(partner_id) else {
                         continue;
                     };
                     let shifted = item_source_start(&self.children[t].items[i]) + change.source_delta;
@@ -1593,6 +1653,7 @@ impl Stack {
                 }
                 let _ = old_end;
                 self.children[track_index].sanitize_preserving_all_gap_track();
+                clean.insert(track_index);
             }
         }
         true

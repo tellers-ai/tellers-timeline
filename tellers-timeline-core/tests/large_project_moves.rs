@@ -162,3 +162,74 @@ fn long_form_grouped_moves_preserve_offsets_for_time_and_index_drags() {
     assert_eq!(track_of(&indexed, "2-120"), "track-2");
     assert_valid_ids(&indexed);
 }
+
+const COLUMNS: usize = 3_500;
+
+/// A cut-down interview: every clip has its own linked sound on a second
+/// track. Edits that ripple reach every column, so searching the stack for
+/// each made them quadratic: a trim, a delete or a move took 6 to 18 s.
+fn synced_stack() -> Stack {
+    let mut stack = Stack::default();
+    for (kind, name) in [(TrackKind::Video, "video"), (TrackKind::Audio, "audio")] {
+        let mut track = Track::new(kind, Some(name.into()));
+        for column in 0..COLUMNS {
+            let Item::Clip(mut linked) = clip(&format!("{name}-{column}")) else {
+                unreachable!()
+            };
+            linked.metadata["Resolve_OTIO"] = serde_json::json!({ "Link Group ID": column + 1 });
+            track.items.push(Item::Clip(linked));
+        }
+        stack.children.push(track);
+    }
+    stack
+}
+
+/// Both tracks hold exactly `columns` in that order, each at the same time.
+fn assert_columns(stack: &Stack, columns: &[usize]) {
+    assert_eq!(stack.children.len(), 2);
+    for (track, name) in stack.children.iter().zip(["video", "audio"]) {
+        let ids: Vec<_> = track.items.iter().map(|item| item.get_id().unwrap()).collect();
+        let expected: Vec<_> = columns.iter().map(|column| format!("{name}-{column}")).collect();
+        assert_eq!(ids, expected);
+    }
+    let durations = |track: &Track| track.items.iter().map(Item::duration).collect::<Vec<_>>();
+    assert_eq!(durations(&stack.children[0]), durations(&stack.children[1]));
+}
+
+#[test]
+fn long_form_synced_trim_ripples_every_column_in_step() {
+    let mut stack = synced_stack();
+    assert!(stack.modify_item("video-1", 0.0, CLIP_DURATION - 30.0, true, false, true, true));
+    assert_columns(&stack, &(0..COLUMNS).collect::<Vec<_>>());
+    assert_eq!(start_of(&stack, "audio-2"), 2.0 * CLIP_DURATION - 30.0);
+}
+
+#[test]
+fn long_form_synced_delete_pulls_every_column_in_step() {
+    let mut stack = synced_stack();
+    assert_eq!(stack.delete_item("video-3", false).len(), 2);
+    assert_columns(&stack, &(0..COLUMNS).filter(|&column| column != 3).collect::<Vec<_>>());
+}
+
+#[test]
+fn long_form_synced_move_carries_every_column_in_step() {
+    let mut stack = synced_stack();
+    let destination = 3_000;
+    assert!(stack.move_item_at_time(
+        "video-7",
+        "video",
+        destination as f64 * CLIP_DURATION,
+        false,
+        InsertPolicy::InsertBefore,
+        OverlapPolicy::Push,
+    ));
+    let mut columns: Vec<usize> = (0..COLUMNS).filter(|&column| column != 7).collect();
+    let at = stack.children[0]
+        .items
+        .iter()
+        .position(|item| item.get_id().as_deref() == Some("video-7"))
+        .unwrap();
+    assert!(at.abs_diff(destination) <= 1, "moved to {at}");
+    columns.insert(at, 7);
+    assert_columns(&stack, &columns);
+}
