@@ -1454,14 +1454,20 @@ impl Stack {
             }
         }
         // The synced clips of the tracks the edit left alone, by sync id.
-        let mut partners_by_sync_id: HashMap<i64, Vec<(&String, &SyncedClipState)>> = HashMap::new();
+        let mut partners_by_sync_id: HashMap<i64, Vec<(&String, &SyncedClipState)>> =
+            HashMap::new();
         for (id, state) in before_states {
             if !modified_track_indices.contains(&state.track_index) {
-                partners_by_sync_id.entry(state.sync_clips_id).or_default().push((id, state));
+                partners_by_sync_id
+                    .entry(state.sync_clips_id)
+                    .or_default()
+                    .push((id, state));
             }
         }
         let partners_of = |sync_clips_id: i64| {
-            partners_by_sync_id.get(&sync_clips_id).map_or(&[][..], Vec::as_slice)
+            partners_by_sync_id
+                .get(&sync_clips_id)
+                .map_or(&[][..], Vec::as_slice)
         };
 
         let mut seen = HashSet::new();
@@ -1472,10 +1478,11 @@ impl Stack {
                 continue;
             }
             let place = places.get(id).copied().or_else(|| {
-                self.surviving_sync_fragment(before).map(|(track_index, item_index, _)| {
-                    let start = self.children[track_index].start_time_of_item(item_index);
-                    (track_index, item_index, start)
-                })
+                self.surviving_sync_fragment(before)
+                    .map(|(track_index, item_index, _)| {
+                        let start = self.children[track_index].start_time_of_item(item_index);
+                        (track_index, item_index, start)
+                    })
             });
             let Some((track_index, item_index, start)) = place else {
                 // The clip was wiped out entirely: its column goes with it.
@@ -1552,7 +1559,7 @@ impl Stack {
                 if in_place && clean.contains(&track_index) {
                     continue;
                 }
-                let Some((_, item_index, _)) = self.get_item(partner_id) else {
+                let Some((track_index, item_index, _)) = self.get_item(partner_id) else {
                     continue;
                 };
                 clean.remove(&track_index);
