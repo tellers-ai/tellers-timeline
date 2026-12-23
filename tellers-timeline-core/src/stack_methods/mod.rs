@@ -655,9 +655,9 @@ impl Stack {
         sync_groups_behind: &HashSet<i64>,
     ) -> HashSet<usize> {
         let mut tracks: HashSet<usize> = clips_to_delete.iter().map(|(ti, _)| *ti).collect();
-        for sync_id in sync_groups_behind {
-            for (ti, _) in self.synced_clips_targets(*sync_id) {
-                tracks.insert(ti);
+        for (sync_id, sync_tracks) in self.tracks_by_sync_clips_id() {
+            if sync_groups_behind.contains(&sync_id) {
+                tracks.extend(sync_tracks);
             }
         }
         tracks
@@ -729,6 +729,28 @@ impl Stack {
     fn clip_target(&self, item_id: &str) -> Option<(usize, usize)> {
         let (track_index, item_index, item) = self.get_item(item_id)?;
         matches!(item, Item::Clip(_)).then_some((track_index, item_index))
+    }
+
+    /// The tracks each sync column sits on, in stack order. For edits that
+    /// follow many columns: [`Self::synced_clips_targets`] searches the whole
+    /// stack for each one.
+    fn tracks_by_sync_clips_id(&self) -> HashMap<i64, Vec<usize>> {
+        let mut tracks: HashMap<i64, Vec<usize>> = HashMap::new();
+        for (track_index, track) in self.children.iter().enumerate() {
+            for item in &track.items {
+                let Item::Clip(clip) = item else {
+                    continue;
+                };
+                let Some(sync_clips_id) = resolve_sync_clips_id(&clip.metadata) else {
+                    continue;
+                };
+                let on = tracks.entry(sync_clips_id).or_default();
+                if on.last() != Some(&track_index) {
+                    on.push(track_index);
+                }
+            }
+        }
+        tracks
     }
 
     fn synced_clips_targets(&self, sync_clips_id: i64) -> Vec<(usize, usize)> {
