@@ -162,3 +162,39 @@ fn long_form_grouped_moves_preserve_offsets_for_time_and_index_drags() {
     assert_eq!(track_of(&indexed, "2-120"), "track-2");
     assert_valid_ids(&indexed);
 }
+
+/// A cut-down interview: every clip has its own linked sound on a second
+/// track. A ripple trim looks at every column, so searching the stack for each
+/// made it quadratic: about 18 s for one trim of 3,500 clips.
+#[test]
+fn long_form_synced_trim_ripples_every_column_in_step() {
+    const COLUMNS: usize = 3_500;
+    let mut stack = Stack::default();
+    for (kind, name) in [(TrackKind::Video, "video"), (TrackKind::Audio, "audio")] {
+        let mut track = Track::new(kind, Some(name.into()));
+        for column in 0..COLUMNS {
+            let Item::Clip(mut linked) = clip(&format!("{name}-{column}")) else {
+                unreachable!()
+            };
+            linked.metadata["Resolve_OTIO"] = serde_json::json!({ "Link Group ID": column + 1 });
+            track.items.push(Item::Clip(linked));
+        }
+        stack.children.push(track);
+    }
+
+    assert!(stack.modify_item("video-1", 0.0, CLIP_DURATION - 30.0, true, false, true, true));
+
+    for track in &stack.children {
+        assert_eq!(track.items.len(), COLUMNS);
+        let mut start = 0.0;
+        for (column, item) in track.items.iter().enumerate() {
+            let expected = match column {
+                0 | 1 => column as f64 * CLIP_DURATION,
+                _ => column as f64 * CLIP_DURATION - 30.0,
+            };
+            assert!((start - expected).abs() < 1e-6, "column {column} starts at {start}");
+            start += item.duration();
+        }
+    }
+    assert_valid_ids(&stack);
+}
