@@ -298,6 +298,21 @@ pub const EFFECT_SPECS: &[EffectSpec] = &[
     ),
     // `target_url` is resolved from `asset_id`; see `crate::effect_assets`.
     effect("ColorLut", Video, &[string("asset_id"), string("target_url")]),
+    // A Shape with this effect is also the standalone generator / adjustment layer.
+    // The expression travels with the edit. Only the renderer may lower it to GPU code.
+    effect(
+        "Shader",
+        Video,
+        &[
+            string("source"),
+            choice("input", &["clip", "below"]),
+            anim("amount"),
+            anim("speed"),
+            anim("k"),
+            REGIONS,
+            DETECT,
+        ],
+    ),
     effect("Noise", Video, &[anim("amount"), anim("speed"), anim("seed"), REGIONS, DETECT]),
     effect("RGBSplit", Video, &[anim("amount"), anim("angle"), REGIONS, DETECT]),
     effect(
@@ -1611,6 +1626,19 @@ mod tests {
         let effect = effect_json(raw.clone());
         assert_eq!(effect.enabled, Some(false));
         assert_eq!(serde_json::to_value(&effect).unwrap(), raw);
+    }
+
+    #[test]
+    fn shader_round_trips_source_and_animated_amount() {
+        let shader = TellersEffect::new("Shader")
+            .with_parameter("input", "below")
+            .with_parameter("source", "vec3(1-r, g, b)")
+            .with_parameter("amount", json!({"keyframes": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 1.0}]}));
+        assert!(shader.validate().is_ok());
+        let read = TellersEffect::from_effect(&shader.to_effect()).unwrap();
+        assert_eq!(read.parameters, shader.parameters);
+        assert_eq!(read.animatable("amount").unwrap().value_at(0.5), 0.5);
+        assert!(shader.with_parameter("input", "future").validate().is_err());
     }
 
     #[test]

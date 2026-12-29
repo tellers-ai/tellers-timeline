@@ -439,7 +439,7 @@ mod tests {
             .map(|spec| spec.name)
             .collect();
         assert_eq!(takes_detect, filters);
-        assert_eq!(takes_detect.len(), 37);
+        assert_eq!(takes_detect.len(), 38);
         for name in ["Transform", "Border", "Stabilize", "ColorLut"] {
             assert!(with(name, json!({ "target": "faces" })).is_err(), "{name}");
         }
