@@ -420,6 +420,21 @@ class Model3dKeyframes(TypedDict):
 # A number, or keyframes timed in seconds from the clip's start.
 Model3dAnimatable = Union[float, Model3dKeyframes]
 
+# A change of one of a model's colors that keeps its light and dark. `material`
+# is a name or an index (every material without it), `from` the only color to
+# replace, `tolerance` 0 to 1, `amount` 0 (none) to 1 (full).
+Model3dRecolor = TypedDict(
+    "Model3dRecolor",
+    {
+        "material": Union[int, str],
+        "from": str,
+        "tolerance": float,
+        "to": str,
+        "amount": Model3dAnimatable,
+    },
+    total=False,
+)
+
 # `parameters` of a `generator_kind: "Model3D"` reference: a glTF model
 # (`asset_id` uploaded, or `url` on the net, not both) or a `primitive`. The
 # object is centred and scaled to radius 1: x right, y up, z towards the
@@ -458,7 +473,8 @@ class Model3dParameters(TypedDict, total=False):
     style: Literal["solid", "edges", "wireframe"]
     line_color: str
     environment: Literal["studio", "none"]
-    light_intensity: float
+    light_intensity: Model3dAnimatable
+    recolors: List[Model3dRecolor]
     fit: bool
 
 class MediaReference:

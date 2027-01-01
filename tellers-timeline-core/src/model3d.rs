@@ -2,8 +2,8 @@
 //!
 //! The player (`video-player-js`, `core/model3d-clip.ts`) draws a glTF model
 //! or a built-in primitive with three.js, full frame and placed like a video
-//! clip by the clip's effects. Its object, camera and animation clock are
-//! keyframable, in seconds from the clip's start.
+//! clip by the clip's effects. Its object, camera and light, and changes to
+//! its colors, are keyframable, in seconds from the clip's start.
 //!
 //! The model is one of:
 //!
@@ -77,6 +77,39 @@ pub enum Model3dAnimation {
     Index(u64),
     Name(String),
     Other(serde_json::Value),
+}
+
+/// A material of the model: its index in the file, or its name. Any other
+/// value is kept as written; the player skips the recolor.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(untagged)]
+pub enum Model3dMaterial {
+    Index(u64),
+    Name(String),
+    Other(serde_json::Value),
+}
+
+/// A change of one of the model's colors that keeps its light and dark.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct Model3dRecolor {
+    /// The material to recolor (all of them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Model3dMaterial>,
+    /// The CSS color to replace, in any brightness (all the material's
+    /// colors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// How far from `from` a color still counts, 0 to 1 (0.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
+    /// The new CSS color.
+    pub to: String,
+    /// 0 leaves the model as it is, 1 recolors it fully (1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Value>")]
+    pub amount: Option<Animatable>,
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 /// `parameters` of a `generator_kind: "Model3D"` reference. The object is
@@ -179,12 +212,23 @@ pub struct Model3dParameters {
     pub environment: Option<Model3dEnvironment>,
     /// Scales the lighting, at least 0 (1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light_intensity: Option<f64>,
+    #[schemars(with = "Option<serde_json::Value>")]
+    pub light_intensity: Option<Animatable>,
+    /// Color changes of the model, applied in order (none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recolors: Option<Vec<Model3dRecolor>>,
     /// `false` keeps the model's own size and origin (true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<bool>,
     #[serde(flatten)]
     pub other: Extra,
+}
+
+fn values_of(value: &Animatable) -> Vec<f64> {
+    match value {
+        Animatable::Value(v) => vec![*v],
+        Animatable::Keyframes { keyframes } => keyframes.iter().map(|k| k.v).collect(),
+    }
 }
 
 fn non_empty(value: &Option<String>) -> Option<&str> {
@@ -242,7 +286,18 @@ impl Model3dParameters {
         in_range("metalness", self.metalness, 0.0, 1.0)?;
         in_range("roughness", self.roughness, 0.0, 1.0)?;
         in_range("fov", self.fov, 5.0, 120.0)?;
-        in_range("light_intensity", self.light_intensity, 0.0, f64::MAX)?;
+        for v in self.light_intensity.iter().flat_map(values_of) {
+            in_range("light_intensity", Some(v), 0.0, f64::MAX)?;
+        }
+        for recolor in self.recolors.iter().flatten() {
+            if recolor.to.trim().is_empty() {
+                return Err("a recolor needs the color it changes to".to_string());
+            }
+            in_range("tolerance", recolor.tolerance, 0.0, 1.0)?;
+            for v in recolor.amount.iter().flat_map(values_of) {
+                in_range("amount", Some(v), 0.0, 1.0)?;
+            }
+        }
         for (name, value) in [
             ("spin_x", self.spin_x),
             ("spin_y", self.spin_y),

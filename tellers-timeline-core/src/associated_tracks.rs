@@ -349,6 +349,39 @@ impl Stack {
             })
     }
 
+    /// Ids of the auto-created audio tracks that hold at least one clip: the
+    /// tracks an edit may empty and then drop with
+    /// [`Self::drop_auto_tracks_emptied_since`].
+    pub(crate) fn auto_audio_tracks_with_clips(&self) -> Vec<String> {
+        self.children
+            .iter()
+            .filter(|track| {
+                track.kind == TrackKind::Audio
+                    && track.is_auto_created()
+                    && track.items.iter().any(|item| !matches!(item, Item::Gap(_)))
+            })
+            .filter_map(|track| track.get_id())
+            .collect()
+    }
+
+    /// Remove each of `track_ids` (from [`Self::auto_audio_tracks_with_clips`])
+    /// that now holds gaps only: an edit that moved the last clip off a track
+    /// the library created drops that track itself. Empty tracks the edit did
+    /// not empty, and tracks the host created, stay. Returns the removed ids.
+    pub(crate) fn drop_auto_tracks_emptied_since(&mut self, track_ids: &[String]) -> Vec<String> {
+        let mut removed = Vec::new();
+        for id in track_ids {
+            let Some((index, track)) = self.get_track_by_id(id) else {
+                continue;
+            };
+            if track.items.iter().all(|item| matches!(item, Item::Gap(_))) {
+                self.children.remove(index);
+                removed.push(id.clone());
+            }
+        }
+        removed
+    }
+
     /// Remove the audio tracks the library created that hold no clip any
     /// more: tracks marked as auto-created (see [`Track::is_auto_created`])
     /// with gaps only, or nothing. Tracks the host created or renamed stay, as

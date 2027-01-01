@@ -134,7 +134,11 @@ items:
     - the look: `style` (`solid`, `edges`, `wireframe`), `line_color`,
       `environment` (`studio`, `none`), `light_intensity`; a primitive's
       `color`, `metalness`, `roughness`
-    - rotations, positions, `scale`, `opacity` and the camera are a number or
+    - `recolors`: changes of the model's colors, in order. Each has the new
+      color `to`, the `material` (name or index; every one without it), the
+      color to replace `from` with its `tolerance`, and an `amount`, 0 to 1
+    - rotations, positions, `scale`, `opacity`, the camera,
+      `light_intensity` and a recolor's `amount` are a number or
       `{keyframes: [{t, v, ease?}]}`, `t` in seconds from the clip's start
 
 ## Effects: how a clip looks and sounds

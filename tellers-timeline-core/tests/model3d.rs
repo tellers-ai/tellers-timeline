@@ -81,7 +81,13 @@ fn reads_every_parameter_of_the_player() {
             "camera_distance": { "keyframes": [{ "t": 0, "v": 2.5 }, { "t": 1.5, "v": 1 }] },
             "fov": 50, "animation": "Walk", "animation_speed": 2, "animation_loop": false,
             "animation_offset": 0.5, "style": "edges", "line_color": "#00ff00",
-            "environment": "none", "light_intensity": 1.2, "fit": false,
+            "environment": "none", "fit": false,
+            "light_intensity": { "keyframes": [{ "t": 0, "v": 1.2 }, { "t": 2, "v": 0 }] },
+            "recolors": [
+                { "material": "Hair", "from": "#00f", "to": "#f00", "newer": 1,
+                  "amount": { "keyframes": [{ "t": 0, "v": 0 }, { "t": 2, "v": 1 }] } },
+                { "material": 2, "tolerance": 0.4, "to": "red" }
+            ],
             "newer_player_key": { "kept": true }
         }),
     ))
@@ -105,6 +111,18 @@ fn reads_every_parameter_of_the_player() {
     assert_eq!(p.style, Some(Model3dStyle::Edges));
     assert_eq!(p.environment, Some(Model3dEnvironment::None));
     assert_eq!(p.fit, Some(false));
+    assert!(matches!(
+        p.light_intensity,
+        Some(Animatable::Keyframes { .. })
+    ));
+    let recolors = p.recolors.as_ref().unwrap();
+    assert_eq!(
+        recolors[0].material,
+        Some(Model3dMaterial::Name("Hair".to_string()))
+    );
+    assert_eq!(recolors[0].other.get("newer"), Some(&json!(1)));
+    assert_eq!(recolors[1].material, Some(Model3dMaterial::Index(2)));
+    assert_eq!(recolors[1].amount, None);
     assert_eq!(
         p.other.get("newer_player_key"),
         Some(&json!({ "kept": true }))
@@ -188,7 +206,7 @@ fn parameters_are_validated() {
             "metalness" => p.metalness = Some(value),
             "roughness" => p.roughness = Some(value),
             "fov" => p.fov = Some(value),
-            _ => p.light_intensity = Some(value),
+            _ => p.light_intensity = Some(Animatable::Value(value)),
         }
         let error = Clip::new_model3d(1.0, &p, None, None)
             .unwrap_err()
@@ -203,6 +221,32 @@ fn parameters_are_validated() {
         clip.model3d_parameters().unwrap().asset_id.as_deref(),
         Some("m1")
     );
+}
+
+#[test]
+fn light_keyframes_and_recolors_are_validated() {
+    for (parameters, wanted) in [
+        (
+            json!({ "light_intensity": { "keyframes": [{ "t": 0, "v": 1 }, { "t": 1, "v": -1 }] } }),
+            "light_intensity",
+        ),
+        (
+            json!({ "recolors": [{ "to": " " }] }),
+            "color it changes to",
+        ),
+        (
+            json!({ "recolors": [{ "to": "red", "tolerance": 2 }] }),
+            "tolerance",
+        ),
+        (
+            json!({ "recolors": [{ "to": "red", "amount": 1.5 }] }),
+            "amount",
+        ),
+    ] {
+        let p: Model3dParameters = serde_json::from_value(parameters).unwrap();
+        let error = p.validate().unwrap_err();
+        assert!(error.contains(wanted), "{error}");
+    }
 }
 
 #[test]
