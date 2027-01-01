@@ -120,10 +120,8 @@ fn check_clip(clip: &Clip, kind: &TrackKind, owner: &str, errors: &mut Vec<Valid
     for matte in enabled_tellers(&clip.effects).filter(|e| e.effect_name == "AlphaMatte") {
         let reason = if let Err(message) = matte.validate() {
             message
-        } else if *kind != TrackKind::Video || clip.is_generator_clip()
-            || clip.media_id() != matte.parameters["source_id"].as_str()
-        {
-            "source_id must match the video clip".into()
+        } else if *kind != TrackKind::Video || clip.is_generator_clip() {
+            "requires a video clip".into()
         } else if enabled_tellers(&clip.effects).any(|e| e.effect_name == "TrackMatte") {
             "disable TrackMatte before adding AlphaMatte".into()
         } else {

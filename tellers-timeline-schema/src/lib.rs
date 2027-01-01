@@ -762,7 +762,7 @@ fn effects_section(out: &mut String) {
         DETECT_MASK_PARAMETERS.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "),
     );
     out.push_str(
-        "### Clip alpha mattes\n\nAttach one grayscale video to a top-level video clip. `source_id` must match the original asset and `media_id` identifies the matte. Frame zero of the matte corresponds to `source_start` seconds in the original file. `duration` is the available matte length in seconds. Both values are fixed. Sample the matte at the original file time minus `source_start` through trims, splits, speed changes and reverse playback. White reveals the source. Use `luma_inverted` to reverse it, `show` to inspect the matte or `enabled: false` to bypass it. Resolve `target_url` at playback and strip it before saving. Disable any competing `TrackMatte` first.\n\n",
+        "### Clip alpha mattes\n\nAttach one grayscale video to a top-level video clip. `asset_id` names the matte, resolved into `target_url` like a `ColorLut`'s. It is made for the clip's own video, so drop it when that video is replaced. Frame zero of the matte corresponds to `source_start` seconds in the original file. `duration` is the available matte length in seconds. Both values are fixed. Sample the matte at the original file time minus `source_start` through trims, splits, speed changes and reverse playback. White reveals the source. Use `luma_inverted` to reverse it, `show` to inspect the matte or `enabled: false` to bypass it. Disable any competing `TrackMatte` first.\n\n",
     );
     out.push_str(
         "### Track references\n\n\

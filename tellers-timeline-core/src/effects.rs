@@ -706,8 +706,7 @@ pub const EFFECT_SPECS: &[EffectSpec] = &[
         "AlphaMatte",
         Video,
         &[
-            string("media_id"),
-            string("source_id"),
+            string("asset_id"),
             anim("source_start"),
             anim("duration"),
             choice("mode", &["luma", "luma_inverted", "show"]),
@@ -1028,10 +1027,9 @@ impl TellersEffect {
             .spec()
             .ok_or_else(|| format!("unknown effect_name {:?}", self.effect_name))?;
         if spec.name == "AlphaMatte" {
-            let id = |key: &str| self.parameters.get(key).and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && *s == s.trim());
-            if id("media_id").is_none() || id("source_id").is_none() || id("source_id") == id("media_id") {
-                return Err("AlphaMatte needs distinct media_id and source_id".into());
+            let asset_id = self.parameters.get("asset_id").and_then(Value::as_str);
+            if asset_id.is_none_or(|id| id.trim().is_empty()) {
+                return Err("AlphaMatte needs an asset_id".into());
             }
             // These are fixed properties of the derived file, never keyframes.
             let seconds = |key: &str| self.parameters.get(key).and_then(Value::as_f64);
@@ -1333,8 +1331,7 @@ macro_rules! impl_effect_stage {
 impl_effect_stage!(Clip, |c| c.effects, accepts |c, e|
     (!e.is_time() || (!c.is_generator_clip() && e.speed_is_playable()))
         && (bare_effect_name(&e.effect_name) != "AlphaMatte"
-            || (!c.is_generator_clip() && c.media_id().is_some()
-                && c.media_id() == e.parameters.get("source_id").and_then(Value::as_str))));
+            || (!c.is_generator_clip() && c.media_id().is_some())));
 impl_effect_stage!(CompositeStack, |s| s.effects, accepts |_s, e| !e.is_time() && bare_effect_name(&e.effect_name) != "AlphaMatte");
 impl_effect_stage!(Track, |t| t.effects, accepts |t, e| e.allowed_on_track(&t.kind));
 // OTIO timelines have no effects of their own; the root stack holds them.

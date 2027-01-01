@@ -368,7 +368,7 @@ The same effect can sit on a clip or a track (applied to each of its clips); cli
 | [Stabilize](#effect-stabilize) | `tellers.ai.Stabilize` | video (picture) | `x`, `y`, `scale`, `rotation` |
 | [Blend](#effect-blend) | `tellers.ai.Blend` | video (picture) | `mode` |
 | [Mask](#effect-mask) | `tellers.ai.Mask` | video (picture) | `shape`, `x`, `y`, `width`, `height`, `rotation`, `corner_radius`, `feather`, `opacity`, `invert`, `mode`, `closed`, `points`, `detect` |
-| [AlphaMatte](#effect-alphamatte) | `tellers.ai.AlphaMatte` | video (picture) | `media_id`, `source_id`, `source_start`, `duration`, `mode`, `target_url` |
+| [AlphaMatte](#effect-alphamatte) | `tellers.ai.AlphaMatte` | video (picture) | `asset_id`, `source_start`, `duration`, `mode`, `target_url` |
 | [TrackMatte](#effect-trackmatte) | `tellers.ai.TrackMatte` | video (picture) | `mode`, `track` |
 | [Volume](#effect-volume) | `tellers.ai.Volume` | audio (sound) | `volume`, `fadeIn`, `fadeOut` |
 | [Pan](#effect-pan) | `tellers.ai.Pan` | audio (sound) | `pan` |
@@ -1014,8 +1014,7 @@ The same effect can sit on a clip or a track (applied to each of its clips); cli
 
 | Parameter | Value |
 |---|---|
-| `media_id` | string |
-| `source_id` | string |
+| `asset_id` | string |
 | `source_start` | number (seconds) |
 | `duration` | number (seconds) |
 | `mode` | `"luma"` \| `"luma_inverted"` \| `"show"` |
@@ -1240,7 +1239,7 @@ Any filter (an effect taking `regions`) and a `Mask` can declare a subject to de
 
 ### Clip alpha mattes
 
-Attach one grayscale video to a top-level video clip. `source_id` must match the original asset and `media_id` identifies the matte. Frame zero of the matte corresponds to `source_start` seconds in the original file. `duration` is the available matte length in seconds. Both values are fixed. Sample the matte at the original file time minus `source_start` through trims, splits, speed changes and reverse playback. White reveals the source. Use `luma_inverted` to reverse it, `show` to inspect the matte or `enabled: false` to bypass it. Resolve `target_url` at playback and strip it before saving. Disable any competing `TrackMatte` first.
+Attach one grayscale video to a top-level video clip. `asset_id` names the matte, resolved into `target_url` like a `ColorLut`'s. It is made for the clip's own video, so drop it when that video is replaced. Frame zero of the matte corresponds to `source_start` seconds in the original file. `duration` is the available matte length in seconds. Both values are fixed. Sample the matte at the original file time minus `source_start` through trims, splits, speed changes and reverse playback. White reveals the source. Use `luma_inverted` to reverse it, `show` to inspect the matte or `enabled: false` to bypass it. Disable any competing `TrackMatte` first.
 
 ### Track references
 
