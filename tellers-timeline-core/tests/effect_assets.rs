@@ -201,3 +201,28 @@ fn effect_list_functions() {
         json!({ "asset_id": "a" })
     );
 }
+
+#[test]
+fn an_alpha_matte_resolves_like_a_lut_and_keeps_its_range_on_bypass() {
+    use tellers_timeline_core::TellersEffect;
+
+    let matte = TellersEffect::new("AlphaMatte")
+        .with_parameter("asset_id", "mask")
+        .with_parameter("source_start", 0.0)
+        .with_parameter("duration", 2.0)
+        .with_enabled(false);
+    assert!(matte.validate().is_ok());
+    assert!(matte.clone().with_parameter("duration", 0.0).validate().is_err());
+    assert!(matte.clone().with_parameter("asset_id", " ").validate().is_err());
+    assert!(matte.clone().with_parameter("source_id", "a").validate().is_err());
+
+    let mut effects = vec![matte.to_effect()];
+    let parameters = |effects: &[Effect]| {
+        serde_json::to_value(&effects[0]).unwrap()["metadata"]["tellers.ai"]["parameters"].clone()
+    };
+    assert_eq!(effect_asset_id(&effects[0]), Some("mask"));
+    assert_eq!(set_effect_target_urls(&mut effects, &urls(&[("mask", "signed.mp4")])), 1);
+    assert_eq!(parameters(&effects)["target_url"], "signed.mp4");
+    assert_eq!(clear_effect_target_urls(&mut effects), 1);
+    assert_eq!(parameters(&effects), serde_json::json!(matte.parameters));
+}
